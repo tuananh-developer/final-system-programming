@@ -34,6 +34,28 @@ static int write_full(int fd, const unsigned char *buf, size_t len)
     return 0;
 }
 
+static void cleanup_and_fail(int saved_errno,
+                             unsigned char *buf,
+                             int dst_fd,
+                             int src_fd,
+                             const char *dst,
+                             int should_unlink_dst)
+{
+    free(buf);
+
+    if (dst_fd >= 0) {
+        (void)close(dst_fd);
+    }
+    if (src_fd >= 0) {
+        (void)close(src_fd);
+    }
+    if (should_unlink_dst && dst != NULL) {
+        (void)unlink(dst);
+    }
+
+    errno = saved_errno;
+}
+
 int copy_file(const char *src, const char *dst)
 {
     if (src == NULL || dst == NULL) {
@@ -60,26 +82,42 @@ int copy_file(const char *src, const char *dst)
         return -1;
     }
 
-    int src_fd = open(src, O_RDONLY);
+    int src_fd = open(src, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (src_fd < 0) {
         return -1;
     }
 
-    mode_t mode = st.st_mode & 0777;
+    struct stat fd_st;
+    if (fstat(src_fd, &fd_st) != 0) {
+        int saved_errno = errno;
+        cleanup_and_fail(saved_errno, NULL, -1, src_fd, dst, 0);
+        return -1;
+    }
+    if (!S_ISREG(fd_st.st_mode)) {
+        cleanup_and_fail(ENOTSUP, NULL, -1, src_fd, dst, 0);
+        return -1;
+    }
+
+    int status_flags = fcntl(src_fd, F_GETFL);
+    if (status_flags < 0 ||
+        fcntl(src_fd, F_SETFL, status_flags & ~O_NONBLOCK) != 0) {
+        int saved_errno = errno;
+        cleanup_and_fail(saved_errno, NULL, -1, src_fd, dst, 0);
+        return -1;
+    }
+
+    mode_t mode = fd_st.st_mode & 0777;
     int dst_fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (dst_fd < 0) {
         int saved_errno = errno;
-        close(src_fd);
-        errno = saved_errno;
+        cleanup_and_fail(saved_errno, NULL, -1, src_fd, dst, 0);
         return -1;
     }
 
     unsigned char *buf = (unsigned char *)malloc(COPY_BUF_SIZE);
     if (buf == NULL) {
         int saved_errno = errno;
-        close(dst_fd);
-        close(src_fd);
-        errno = saved_errno;
+        cleanup_and_fail(saved_errno, NULL, dst_fd, src_fd, dst, 1);
         return -1;
     }
 
@@ -102,19 +140,22 @@ int copy_file(const char *src, const char *dst)
         }
     }
 
-    int saved_errno = errno;
+    if (rc != 0) {
+        int saved_errno = errno;
+        cleanup_and_fail(saved_errno, buf, dst_fd, src_fd, dst, 1);
+        return -1;
+    }
+
     free(buf);
 
-    if (close(dst_fd) != 0 && rc == 0) {
-        saved_errno = errno;
-        rc = -1;
-    }
-    if (close(src_fd) != 0 && rc == 0) {
-        saved_errno = errno;
-        rc = -1;
+    if (close(dst_fd) != 0) {
+        int saved_errno = errno;
+        cleanup_and_fail(saved_errno, NULL, -1, src_fd, dst, 1);
+        return -1;
     }
 
-    if (rc != 0) {
+    if (close(src_fd) != 0) {
+        int saved_errno = errno;
         errno = saved_errno;
         return -1;
     }
