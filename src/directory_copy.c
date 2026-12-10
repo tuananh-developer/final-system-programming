@@ -47,6 +47,87 @@ static char *join_path(const char *parent, const char *name)
     return result;
 }
 
+/*
+ * Remove a tree created by copy_directory(). lstat() is intentional:
+ * symbolic links are unlinked rather than followed during rollback.
+ * Continue best-effort cleanup after an individual child fails, while
+ * preserving the first cleanup error for the caller.
+ */
+static int remove_tree(const char *path)
+{
+    struct stat info;
+
+    if (lstat(path, &info) < 0) {
+        if (errno == ENOENT) {
+            return 0;
+        }
+        return -1;
+    }
+
+    if (!S_ISDIR(info.st_mode)) {
+        if (unlink(path) < 0 && errno != ENOENT) {
+            return -1;
+        }
+        return 0;
+    }
+
+    /* A copied subdirectory may already have restrictive source permissions. */
+    (void)chmod(path, 0700);
+
+    DIR *dir = opendir(path);
+    if (dir == NULL) {
+        return -1;
+    }
+
+    int saved_errno = 0;
+
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+
+        if (entry == NULL) {
+            if (errno != 0 && saved_errno == 0) {
+                saved_errno = errno;
+            }
+            break;
+        }
+
+        if (strcmp(entry->d_name, ".") == 0 ||
+            strcmp(entry->d_name, "..") == 0) {
+            continue;
+        }
+
+        char *child = join_path(path, entry->d_name);
+        if (child == NULL) {
+            if (saved_errno == 0) {
+                saved_errno = errno;
+            }
+            continue;
+        }
+
+        if (remove_tree(child) < 0 && saved_errno == 0) {
+            saved_errno = errno;
+        }
+
+        free(child);
+    }
+
+    if (closedir(dir) < 0 && saved_errno == 0) {
+        saved_errno = errno;
+    }
+
+    if (rmdir(path) < 0 && errno != ENOENT && saved_errno == 0) {
+        saved_errno = errno;
+    }
+
+    if (saved_errno != 0) {
+        errno = saved_errno;
+        return -1;
+    }
+
+    return 0;
+}
+
 static int validate_destination(const char *src, const char *dst)
 {
     char *source_real = realpath(src, NULL);
@@ -248,7 +329,13 @@ int copy_directory(const char *src, const char *dst)
     }
 
     if (saved_errno != 0) {
-        errno = saved_errno;
+        int copy_errno = saved_errno;
+
+        /* Roll back every entry created under this destination, best effort. */
+        (void)remove_tree(dst);
+
+        /* Cleanup must not hide the I/O or traversal error that caused failure. */
+        errno = copy_errno;
         return -1;
     }
 
