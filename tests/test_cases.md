@@ -12,3 +12,4 @@
 | TC-08 | Destination is inside source | Program rejects the operation                        |
 | TC-09 | Source is a symbolic link    | Program rejects the operation                        |
 | TC-10 | Missing read permission      | Copy fails and an error is reported                  |
+| TC-11 | Recursive copy encounters an unsupported entry | Copy fails and the created destination tree is removed |

@@ -10,6 +10,7 @@
 - FR-06: Report errors for missing sources and failed I/O operations.
 - FR-07: Reject existing destinations instead of overwriting them.
 - FR-08: Reject symbolic links and unsupported special files.
+- FR-09: On recursive copy failure, attempt to remove the destination tree created by that operation.
 
 ## Non-functional Requirements
 
