@@ -28,7 +28,44 @@ target_compile_options(final_system_programming
 )
 
 include(CTest)
-enable_testing()
+
+if(BUILD_TESTING)
+    # Use a separate executable so test-only syscall wrappers never affect
+    # the production executable.
+    add_executable(test_file_copy
+        tests/test_file_copy.c
+        src/file_copy.c
+    )
+
+    target_include_directories(test_file_copy
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+
+    target_compile_options(test_file_copy
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+    )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_definitions(test_file_copy
+            PRIVATE COPY_TEST_WRAP_SYSCALLS=1
+        )
+        # CMake 3.10 compatibility: target_link_options() requires CMake 3.13+.
+        set_property(TARGET test_file_copy APPEND_STRING PROPERTY LINK_FLAGS
+            " -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=close -Wl,--wrap=lstat")
+    else()
+        message(WARNING
+            "The test executable will run functional tests only; syscall "
+            "fault injection requires Linux with a GNU-compatible linker.")
+    endif()
+
+    add_test(NAME file_copy COMMAND test_file_copy)
+    set_tests_properties(file_copy PROPERTIES TIMEOUT 10)
+endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
 set(CPACK_PROJECT_VERSION ${PROJECT_VERSION})
