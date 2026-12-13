@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -178,13 +179,18 @@ int copy_file_overwrite(const char *src, const char *dst)
     }
 
     struct stat moved_info;
-    if (lstat(backup_path, &moved_info) < 0 ||
-        moved_info.st_dev != destination_info.st_dev ||
-        moved_info.st_ino != destination_info.st_ino) {
-        int saved_errno = errno != 0 ? errno : EBUSY;
+    if (lstat(backup_path, &moved_info) < 0) {
+        int saved_errno = errno;
         (void)rename(backup_path, dst);
         free(backup_path);
         errno = saved_errno;
+        return -1;
+    }
+    if (moved_info.st_dev != destination_info.st_dev ||
+        moved_info.st_ino != destination_info.st_ino) {
+        (void)rename(backup_path, dst);
+        free(backup_path);
+        errno = EBUSY;
         return -1;
     }
 
