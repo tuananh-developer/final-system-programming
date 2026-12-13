@@ -17,7 +17,7 @@ actual hardware I/O failures.
 | Area | Scenarios |
 | --- | --- |
 | Basic file I/O | Text, binary (including NUL bytes), empty file, and a file larger than the 64 KiB copy buffer |
-| Destination semantics | Existing destination is rejected with EEXIST and its contents remain unchanged |
+| Destination semantics | The low-level copy_file() API rejects an existing destination; the interactive CLI can merge into an existing directory and asks before replacing a conflicting regular file |
 | File types | Symlink, FIFO, and directory sources are rejected |
 | Filesystem identity | Destination is a new inode, not another hard-link name for the source |
 | Permissions | Destination creation mode is filtered by the process umask |
@@ -25,6 +25,7 @@ actual hardware I/O failures.
 | Source close | A source-close error is reported after all bytes have been copied; the completed destination remains intact |
 | Signal interruptions | EINTR is injected once into read() and write() to verify retry behavior |
 | TOCTOU hardening | A controlled pathname-change race checks O_NOFOLLOW against a raced symlink and O_NONBLOCK against a raced FIFO |
+| Directory merging | Existing destination directories are merged; nested directories are traversed; overwrite, skip, cancel, file-to-directory copy, and unsafe source/destination combinations are tested |
 
 ## Relationship to the supplied course material
 
@@ -44,8 +45,11 @@ actual hardware I/O failures.
 
 ## Scope and limitations
 
-- This suite tests copy_file() directly. Directory traversal and recursive rollback
-  are covered by the separate directory-copy work.
+- The file_copy tests exercise copy_file() directly. The directory_merge target
+  tests the interactive merge path separately.
+- Directory merging is not transactional: files copied before a later error or
+  cancellation remain in the destination. Existing destination directories and
+  files skipped by the user are not removed.
 - The permission test documents current behavior: destination mode is subject to
   process umask; exact mode preservation is not promised.
 - The source-close test documents current API behavior. A source close error is
