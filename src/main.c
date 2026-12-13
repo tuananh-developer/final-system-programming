@@ -74,7 +74,8 @@ int main(int argc, char *argv[])
         fprintf(
             stderr,
             "Usage: %s <source> <destination>\n"
-            "Existing destination directories are merged. "
+            "A directory copied to an existing directory is placed there "
+            "under its source name.\n"
             "Conflicting files prompt for overwrite, skip, or cancel.\n",
             argv[0]
         );
