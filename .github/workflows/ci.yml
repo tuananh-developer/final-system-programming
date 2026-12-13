@@ -6,10 +6,12 @@ on:
       - main
       - feat/file-copy
       - test/file-copy-regression
+      - feat/merge-existing-destination
   pull_request:
     branches:
       - main
       - feat/file-copy
+      - test/file-copy-regression
 
 jobs:
   build-and-test:
