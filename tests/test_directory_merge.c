@@ -41,7 +41,7 @@ static int write_text(const char *path, const char *value)
 
 static int has_text(const char *path, const char *expected)
 {
-    char buffer[256];
+    char buffer[512];
     FILE *file = fopen(path, "rb");
     if (file == NULL) {
         return 0;
@@ -130,17 +130,61 @@ static copy_conflict_action fixed_answer(
     return state->action;
 }
 
-static int test_merge_and_overwrite(void)
+static int test_copy_directory_into_existing_container(void)
 {
     char *root = new_root();
-    char src[4096], dst[4096], path[4096], nested_src[4096], nested_dst[4096];
+    char src[4096], dst[4096], target[4096], path[4096];
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(src, sizeof(src), root, "wallpaper") < 0 ||
+        make_path(dst, sizeof(dst), root, "wallpaper-cp") < 0 ||
+        mkdir(src, 0700) < 0 || mkdir(dst, 0700) < 0 ||
+        make_path(path, sizeof(path), src, "photo.jpg") < 0 ||
+        write_text(path, "image bytes") < 0 ||
+        make_path(path, sizeof(path), dst, "keep.txt") < 0 ||
+        write_text(path, "keep existing destination content") < 0 ||
+        make_path(target, sizeof(target), dst, "wallpaper") < 0) {
+        goto done;
+    }
+
+    if (copy_path_interactive(src, dst, NULL, NULL) < 0 ||
+        make_path(path, sizeof(path), target, "photo.jpg") < 0 ||
+        !has_text(path, "image bytes")) {
+        goto done;
+    }
+
+    if (make_path(path, sizeof(path), dst, "keep.txt") < 0 ||
+        !has_text(path, "keep existing destination content")) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_merge_existing_source_named_directory(void)
+{
+    char *root = new_root();
+    char src[4096], dst[4096], target[4096];
+    char path[4096], nested_src[4096], nested_dst[4096], alias[4096];
     conflict_state state = {COPY_CONFLICT_OVERWRITE, 0};
+    struct stat before;
+    struct stat after;
     int ok = 0;
 
     if (root == NULL ||
         make_path(src, sizeof(src), root, "source") < 0 ||
         make_path(dst, sizeof(dst), root, "destination") < 0 ||
         mkdir(src, 0700) < 0 || mkdir(dst, 0700) < 0 ||
+        make_path(target, sizeof(target), dst, "source") < 0 ||
+        mkdir(target, 0700) < 0 ||
         make_path(path, sizeof(path), src, "replace.txt") < 0 ||
         write_text(path, "new version") < 0 ||
         make_path(path, sizeof(path), src, "fresh.txt") < 0 ||
@@ -149,11 +193,15 @@ static int test_merge_and_overwrite(void)
         mkdir(nested_src, 0700) < 0 ||
         make_path(path, sizeof(path), nested_src, "nested-new.txt") < 0 ||
         write_text(path, "nested new") < 0 ||
-        make_path(path, sizeof(path), dst, "replace.txt") < 0 ||
+        make_path(path, sizeof(path), target, "replace.txt") < 0 ||
         write_text(path, "old version") < 0 ||
-        make_path(path, sizeof(path), dst, "keep.txt") < 0 ||
+        chmod(path, 0640) < 0 ||
+        stat(path, &before) < 0 ||
+        make_path(alias, sizeof(alias), target, "replace-hardlink.txt") < 0 ||
+        link(path, alias) < 0 ||
+        make_path(path, sizeof(path), target, "keep.txt") < 0 ||
         write_text(path, "keep me") < 0 ||
-        make_path(nested_dst, sizeof(nested_dst), dst, "nested") < 0 ||
+        make_path(nested_dst, sizeof(nested_dst), target, "nested") < 0 ||
         mkdir(nested_dst, 0700) < 0 ||
         make_path(path, sizeof(path), nested_dst, "keep-nested.txt") < 0 ||
         write_text(path, "keep nested") < 0) {
@@ -165,23 +213,23 @@ static int test_merge_and_overwrite(void)
         goto done;
     }
 
-    if (make_path(path, sizeof(path), dst, "replace.txt") < 0 ||
-        !has_text(path, "new version")) {
+    if (make_path(path, sizeof(path), target, "replace.txt") < 0 ||
+        !has_text(path, "new version") ||
+        stat(path, &after) < 0 ||
+        before.st_dev != after.st_dev ||
+        before.st_ino != after.st_ino ||
+        (before.st_mode & 07777) != (after.st_mode & 07777)) {
         goto done;
     }
-    if (make_path(path, sizeof(path), dst, "fresh.txt") < 0 ||
-        !has_text(path, "fresh file")) {
-        goto done;
-    }
-    if (make_path(path, sizeof(path), dst, "keep.txt") < 0 ||
-        !has_text(path, "keep me")) {
-        goto done;
-    }
-    if (make_path(path, sizeof(path), nested_dst, "nested-new.txt") < 0 ||
-        !has_text(path, "nested new")) {
-        goto done;
-    }
-    if (make_path(path, sizeof(path), nested_dst, "keep-nested.txt") < 0 ||
+
+    if (!has_text(alias, "new version") ||
+        make_path(path, sizeof(path), target, "fresh.txt") < 0 ||
+        !has_text(path, "fresh file") ||
+        make_path(path, sizeof(path), nested_dst, "nested-new.txt") < 0 ||
+        !has_text(path, "nested new") ||
+        make_path(path, sizeof(path), target, "keep.txt") < 0 ||
+        !has_text(path, "keep me") ||
+        make_path(path, sizeof(path), nested_dst, "keep-nested.txt") < 0 ||
         !has_text(path, "keep nested")) {
         goto done;
     }
@@ -199,7 +247,7 @@ done:
 static int test_skip_conflict(void)
 {
     char *root = new_root();
-    char src[4096], dst[4096], path[4096];
+    char src[4096], dst[4096], target[4096], path[4096];
     conflict_state state = {COPY_CONFLICT_SKIP, 0};
     int ok = 0;
 
@@ -207,16 +255,17 @@ static int test_skip_conflict(void)
         make_path(src, sizeof(src), root, "source") < 0 ||
         make_path(dst, sizeof(dst), root, "destination") < 0 ||
         mkdir(src, 0700) < 0 || mkdir(dst, 0700) < 0 ||
+        make_path(target, sizeof(target), dst, "source") < 0 ||
+        mkdir(target, 0700) < 0 ||
         make_path(path, sizeof(path), src, "same.txt") < 0 ||
         write_text(path, "source version") < 0 ||
-        make_path(path, sizeof(path), dst, "same.txt") < 0 ||
+        make_path(path, sizeof(path), target, "same.txt") < 0 ||
         write_text(path, "destination version") < 0) {
         goto done;
     }
 
     if (copy_path_interactive(src, dst, fixed_answer, &state) < 0 ||
         state.calls != 1 ||
-        make_path(path, sizeof(path), dst, "same.txt") < 0 ||
         !has_text(path, "destination version")) {
         goto done;
     }
@@ -234,7 +283,7 @@ done:
 static int test_cancel_conflict(void)
 {
     char *root = new_root();
-    char src[4096], dst[4096], path[4096];
+    char src[4096], dst[4096], target[4096], path[4096];
     conflict_state state = {COPY_CONFLICT_CANCEL, 0};
     int ok = 0;
 
@@ -242,9 +291,11 @@ static int test_cancel_conflict(void)
         make_path(src, sizeof(src), root, "source") < 0 ||
         make_path(dst, sizeof(dst), root, "destination") < 0 ||
         mkdir(src, 0700) < 0 || mkdir(dst, 0700) < 0 ||
+        make_path(target, sizeof(target), dst, "source") < 0 ||
+        mkdir(target, 0700) < 0 ||
         make_path(path, sizeof(path), src, "same.txt") < 0 ||
         write_text(path, "source version") < 0 ||
-        make_path(path, sizeof(path), dst, "same.txt") < 0 ||
+        make_path(path, sizeof(path), target, "same.txt") < 0 ||
         write_text(path, "destination version") < 0) {
         goto done;
     }
@@ -252,7 +303,6 @@ static int test_cancel_conflict(void)
     errno = 0;
     if (copy_path_interactive(src, dst, fixed_answer, &state) != -1 ||
         errno != ECANCELED || state.calls != 1 ||
-        make_path(path, sizeof(path), dst, "same.txt") < 0 ||
         !has_text(path, "destination version")) {
         goto done;
     }
@@ -272,6 +322,8 @@ static int test_file_into_existing_directory(void)
     char *root = new_root();
     char src[4096], dst[4096], path[4096];
     conflict_state state = {COPY_CONFLICT_OVERWRITE, 0};
+    struct stat before;
+    struct stat after;
     int ok = 0;
 
     if (root == NULL ||
@@ -280,13 +332,53 @@ static int test_file_into_existing_directory(void)
         mkdir(dst, 0700) < 0 ||
         write_text(src, "new photo bytes") < 0 ||
         make_path(path, sizeof(path), dst, "photo.jpg") < 0 ||
-        write_text(path, "old photo bytes") < 0) {
+        write_text(path, "old photo bytes") < 0 ||
+        chmod(path, 0600) < 0 ||
+        stat(path, &before) < 0) {
         goto done;
     }
 
     if (copy_path_interactive(src, dst, fixed_answer, &state) < 0 ||
         state.calls != 1 ||
-        !has_text(path, "new photo bytes")) {
+        !has_text(path, "new photo bytes") ||
+        stat(path, &after) < 0 ||
+        before.st_dev != after.st_dev ||
+        before.st_ino != after.st_ino ||
+        (before.st_mode & 0777) != (after.st_mode & 0777)) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_trailing_slash_source(void)
+{
+    char *root = new_root();
+    char src[4096], src_slash[4096], dst[4096], target[4096], path[4096];
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(src, sizeof(src), root, "photos") < 0 ||
+        make_path(dst, sizeof(dst), root, "container") < 0 ||
+        mkdir(src, 0700) < 0 || mkdir(dst, 0700) < 0 ||
+        make_path(path, sizeof(path), src, "one.jpg") < 0 ||
+        write_text(path, "photo") < 0 ||
+        snprintf(src_slash, sizeof(src_slash), "%s/", src) >=
+            (int)sizeof(src_slash) ||
+        make_path(target, sizeof(target), dst, "photos") < 0) {
+        goto done;
+    }
+
+    if (copy_path_interactive(src_slash, dst, NULL, NULL) < 0 ||
+        make_path(path, sizeof(path), target, "one.jpg") < 0 ||
+        !has_text(path, "photo")) {
         goto done;
     }
 
@@ -364,16 +456,18 @@ done:
 static int test_directory_file_type_conflict(void)
 {
     char *root = new_root();
-    char src[4096], dst[4096], path[4096];
+    char src[4096], dst[4096], target[4096], path[4096];
     int ok = 0;
 
     if (root == NULL ||
         make_path(src, sizeof(src), root, "source") < 0 ||
         make_path(dst, sizeof(dst), root, "destination") < 0 ||
         mkdir(src, 0700) < 0 || mkdir(dst, 0700) < 0 ||
+        make_path(target, sizeof(target), dst, "source") < 0 ||
+        mkdir(target, 0700) < 0 ||
         make_path(path, sizeof(path), src, "node") < 0 ||
         mkdir(path, 0700) < 0 ||
-        make_path(path, sizeof(path), dst, "node") < 0 ||
+        make_path(path, sizeof(path), target, "node") < 0 ||
         write_text(path, "a file where a directory is expected") < 0) {
         goto done;
     }
@@ -400,10 +494,16 @@ int main(void)
         const char *name;
         int (*run)(void);
     } tests[] = {
-        {"merge existing directory and overwrite a conflict", test_merge_and_overwrite},
+        {"copy directory into existing container under source basename",
+         test_copy_directory_into_existing_container},
+        {"merge existing source-named directory and overwrite in place",
+         test_merge_existing_source_named_directory},
         {"skip a conflicting file", test_skip_conflict},
         {"cancel on a conflicting file", test_cancel_conflict},
-        {"copy a file into an existing directory", test_file_into_existing_directory},
+        {"copy a file into an existing directory and preserve destination inode",
+         test_file_into_existing_directory},
+        {"accept a directory source with a trailing slash",
+         test_trailing_slash_source},
         {"reject destination inside source", test_destination_inside_source_rejected},
         {"reject symbolic-link source", test_symbolic_link_source_rejected},
         {"reject file/directory type conflicts", test_directory_file_type_conflict}
