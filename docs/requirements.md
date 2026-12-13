@@ -8,7 +8,7 @@
 - FR-04: Preserve the directory hierarchy.
 - FR-05: Automatically determine whether the source is a file or directory.
 - FR-06: Report errors for missing sources and failed I/O operations.
-- FR-07: Reject existing destinations instead of overwriting them.
+- FR-07: When the destination is an existing directory, place the source inside it using the source basename; merge with an existing source-named directory and ask before replacing conflicting regular files.
 - FR-08: Reject symbolic links and unsupported special files.
 
 ## Non-functional Requirements

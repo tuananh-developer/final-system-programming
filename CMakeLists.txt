@@ -13,6 +13,7 @@ add_executable(final_system_programming
     src/main.c
     src/file_copy.c
     src/directory_copy.c
+    src/interactive_copy.c
 )
 
 target_include_directories(final_system_programming
@@ -65,6 +66,28 @@ if(BUILD_TESTING)
 
     add_test(NAME file_copy COMMAND test_file_copy)
     set_tests_properties(file_copy PROPERTIES TIMEOUT 10)
+
+    add_executable(test_directory_merge
+        tests/test_directory_merge.c
+        src/interactive_copy.c
+        src/directory_copy.c
+        src/file_copy.c
+    )
+
+    target_include_directories(test_directory_merge
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+
+    target_compile_options(test_directory_merge
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+    )
+
+    add_test(NAME directory_merge COMMAND test_directory_merge)
+    set_tests_properties(directory_merge PROPERTIES TIMEOUT 10)
 endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
