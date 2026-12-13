@@ -17,44 +17,46 @@ actual hardware I/O failures.
 | Area | Scenarios |
 | --- | --- |
 | Basic file I/O | Text, binary (including NUL bytes), empty file, and a file larger than the 64 KiB copy buffer |
-| Destination semantics | The low-level copy_file() API rejects an existing destination; the interactive CLI can merge into an existing directory and asks before replacing a conflicting regular file |
+| Destination semantics | Low-level copy_file() rejects existing destinations; the interactive CLI follows cp-style source-basename placement for directory copies into existing directories |
+| File conflicts | Overwrite, skip, overwrite all, skip all, and cancel |
+| Overwrite safety | Existing destination inode, hard links, mode, and other inode metadata are retained; old bytes are backed up before modifying the file |
 | File types | Symlink, FIFO, and directory sources are rejected |
-| Filesystem identity | Destination is a new inode, not another hard-link name for the source |
-| Permissions | Destination creation mode is filtered by the process umask |
-| Failure cleanup | Injected read error, short write followed by EIO, and destination close error all remove the incomplete destination |
-| Source close | A source-close error is reported after all bytes have been copied; the completed destination remains intact |
-| Signal interruptions | EINTR is injected once into read() and write() to verify retry behavior |
-| TOCTOU hardening | A controlled pathname-change race checks O_NOFOLLOW against a raced symlink and O_NONBLOCK against a raced FIFO |
-| Directory merging | Existing destination directories are merged; nested directories are traversed; overwrite, skip, cancel, file-to-directory copy, and unsafe source/destination combinations are tested |
+| Filesystem identity | A newly created destination file has a distinct inode from the source |
+| Permissions | New destination creation mode is filtered by the process umask |
+| Failure cleanup | Injected read error, short write followed by EIO, and destination close error in the low-level file-copy suite remove incomplete new destinations |
+| Signal interruptions | EINTR is injected once into read() and write() in the low-level file-copy suite |
+| TOCTOU hardening | Controlled pathname-change tests verify O_NOFOLLOW and O_NONBLOCK in the low-level file-copy suite |
+| Directory merging | Existing source-named target directories are merged, including nested directories; trailing-slash source paths and file/directory type conflicts are checked |
 
 ## Relationship to the supplied course material
 
 - Chapter 02 – File descriptors and basic I/O: open(), read(), write(), close(),
-  O_CREAT, O_EXCL, O_NONBLOCK, O_NOFOLLOW, and actual byte counts returned by
-  read()/write(). The short-write test verifies that write_full() handles partial
-  transfers before the injected error. EINTR tests cover interrupted system calls.
+  O_CREAT, O_EXCL, O_NONBLOCK, O_NOFOLLOW, lseek(), ftruncate(), and actual byte
+  counts returned by read()/write(). Short writes and EINTR are covered by the
+  low-level file-copy tests.
 - Chapter 03 – stat() and permissions: lstat(), fstat(), struct stat, st_mode,
-  and umask(). Tests verify file-type rejection and the resulting destination mode
-  when the source mode is passed to open() under a restrictive mask.
+  and umask(). Tests verify file-type rejection, inode identity, and permission
+  retention when overwriting an existing destination in place.
 - Chapter 04 – Unix filesystem and links: symbolic links are distinct filesystem
-  objects; the copy routine must reject the link itself rather than copy its target.
-  A copied file has a distinct inode, unlike a hard link.
-- Lecture 12 – Advanced I/O: O_NONBLOCK and fcntl() are part of the nonblocking-I/O
-  discussion. The FIFO race test proves that a path changed to a FIFO after lstat()
-  does not leave open() blocked indefinitely.
+  objects; the source link itself is rejected. In-place overwrite preserves the
+  destination inode, so other hard links continue to refer to the same file.
+- Lecture 12 – Advanced I/O: O_NONBLOCK prevents opening a raced FIFO from
+  blocking before fstat() validates the opened object.
 
 ## Scope and limitations
 
-- The file_copy tests exercise copy_file() directly. The directory_merge target
-  tests the interactive merge path separately.
+- The low-level copy_file() and copy_directory() APIs still require a new
+  destination. The command-line application implements interactive conflict
+  handling and cp-style destination-directory semantics above these primitives.
+- Existing-file overwrite reads the old destination into a mode-0600 temporary
+  backup under /tmp before changing it. The existing destination must therefore
+  be readable as well as writable, and /tmp must have enough free space for the
+  old file. If backup creation fails, the destination is not modified.
+- Existing-file overwrite retains the destination inode, permission mode,
+  ownership, ACLs, extended attributes, and hard-link relationships. File
+  contents and normal write timestamps change. It does not copy source timestamps
+  or sparse-file layout.
 - Directory merging is not transactional: files copied before a later error or
   cancellation remain in the destination. Existing destination directories and
-  files skipped by the user are not removed.
-- The permission test documents current behavior: destination mode is subject to
-  process umask; exact mode preservation is not promised.
-- The source-close test documents current API behavior. A source close error is
-  returned after EOF and after the destination has been closed successfully. It
-  does not mean the completed destination bytes should be deleted.
-- Syscall fault-injection tests are enabled on Linux with GCC/Clang and a
-  GNU-compatible linker. Other toolchains run the functional tests but skip the
-  injected-failure cases.
+  skipped files are not removed.
+- Symbolic links and special files remain unsupported by this project.
