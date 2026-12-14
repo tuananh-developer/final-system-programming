@@ -321,6 +321,32 @@ static int test_empty_file(void)
            stat(dst, &st) == 0 && st.st_size == 0;
 }
 
+static int test_source_timestamps_are_preserved(void)
+{
+    char src[PATH_MAX], dst[PATH_MAX];
+    struct timespec wanted[2] = {
+        {1600000300, 234567891},
+        {1600000400, 876543219}
+    };
+    struct stat source_info, destination_info;
+
+    make_path(src, sizeof(src), "timestamp-source");
+    make_path(dst, sizeof(dst), "timestamp-destination");
+
+    if (write_file(src, (const unsigned char *)"timestamps", 10) != 0 ||
+        utimensat(AT_FDCWD, src, wanted, 0) != 0 ||
+        stat(src, &source_info) != 0 ||
+        copy_file(src, dst) != 0 ||
+        stat(dst, &destination_info) != 0) {
+        return 0;
+    }
+
+    return source_info.st_atim.tv_sec == destination_info.st_atim.tv_sec &&
+           source_info.st_atim.tv_nsec == destination_info.st_atim.tv_nsec &&
+           source_info.st_mtim.tv_sec == destination_info.st_mtim.tv_sec &&
+           source_info.st_mtim.tv_nsec == destination_info.st_mtim.tv_nsec;
+}
+
 static int test_large_file_and_independent_inode(void)
 {
     char src[PATH_MAX], dst[PATH_MAX];
@@ -608,6 +634,8 @@ int main(void)
     run_test("text file contents are copied", test_text_file);
     run_test("binary data including NUL bytes is copied", test_binary_file);
     run_test("empty file is copied", test_empty_file);
+    run_test("source access and modification timestamps are preserved",
+             test_source_timestamps_are_preserved);
     run_test("large file is copied and receives a distinct inode",
              test_large_file_and_independent_inode);
     run_test("existing destination is unchanged and returns EEXIST",
