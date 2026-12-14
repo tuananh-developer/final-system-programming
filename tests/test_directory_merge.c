@@ -544,23 +544,33 @@ static int test_symbolic_link_source_is_preserved(void)
 {
     char *root = new_root();
     char target[4096], source_link[4096], destination_link[4096];
+    struct timespec wanted[2] = {
+        {1600000500, 345678912},
+        {1600000600, 765432198}
+    };
+    struct stat source_info, destination_info;
     int ok = 0;
-    struct stat link_info;
 
     if (root == NULL ||
         make_path(target, sizeof(target), root, "target.txt") < 0 ||
         make_path(source_link, sizeof(source_link), root, "source-link") < 0 ||
         make_path(destination_link, sizeof(destination_link), root, "copied-link") < 0 ||
         write_text(target, "symbolic link target data") < 0 ||
-        symlink("target.txt", source_link) < 0) {
+        symlink("target.txt", source_link) < 0 ||
+        utimensat(AT_FDCWD, source_link, wanted, AT_SYMLINK_NOFOLLOW) < 0 ||
+        lstat(source_link, &source_info) < 0) {
         goto done;
     }
 
     if (copy_path_interactive(source_link, destination_link, NULL, NULL) < 0 ||
-        lstat(destination_link, &link_info) < 0 ||
-        !S_ISLNK(link_info.st_mode) ||
+        lstat(destination_link, &destination_info) < 0 ||
+        !S_ISLNK(destination_info.st_mode) ||
         !link_target_equals(destination_link, "target.txt") ||
-        !has_text(destination_link, "symbolic link target data")) {
+        !has_text(destination_link, "symbolic link target data") ||
+        source_info.st_atim.tv_sec != destination_info.st_atim.tv_sec ||
+        source_info.st_atim.tv_nsec != destination_info.st_atim.tv_nsec ||
+        source_info.st_mtim.tv_sec != destination_info.st_mtim.tv_sec ||
+        source_info.st_mtim.tv_nsec != destination_info.st_mtim.tv_nsec) {
         goto done;
     }
 
@@ -662,6 +672,44 @@ static int test_symbolic_link_conflict_can_be_overwritten(void)
         lstat(destination_link, &link_info) < 0 ||
         !S_ISLNK(link_info.st_mode) ||
         !link_target_equals(destination_link, "new-target")) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_new_symlink_is_added_to_existing_merge_tree(void)
+{
+    char *root = new_root();
+    char source_dir[4096], destination_dir[4096], merge_dir[4096];
+    char source_target[4096], source_link[4096], merged_link[4096];
+    struct stat link_info;
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(source_dir, sizeof(source_dir), root, "source-tree") < 0 ||
+        make_path(destination_dir, sizeof(destination_dir), root, "container") < 0 ||
+        mkdir(source_dir, 0700) < 0 ||
+        mkdir(destination_dir, 0700) < 0 ||
+        make_path(merge_dir, sizeof(merge_dir), destination_dir, "source-tree") < 0 ||
+        mkdir(merge_dir, 0700) < 0 ||
+        make_path(source_target, sizeof(source_target), source_dir, "target.txt") < 0 ||
+        make_path(source_link, sizeof(source_link), source_dir, "shortcut") < 0 ||
+        make_path(merged_link, sizeof(merged_link), merge_dir, "shortcut") < 0 ||
+        write_text(source_target, "merge link target") < 0 ||
+        symlink("target.txt", source_link) < 0 ||
+        copy_path_interactive(source_dir, destination_dir, NULL, NULL) < 0 ||
+        lstat(merged_link, &link_info) < 0 ||
+        !S_ISLNK(link_info.st_mode) ||
+        !link_target_equals(merged_link, "target.txt") ||
+        !has_text(merged_link, "merge link target")) {
         goto done;
     }
 
@@ -898,6 +946,8 @@ int main(void)
         {"preserve dangling symbolic links", test_dangling_symbolic_link_is_preserved},
         {"preserve symbolic links inside copied directories",
          test_nested_symbolic_link_is_preserved},
+        {"add new symbolic links when merging into an existing directory",
+         test_new_symlink_is_added_to_existing_merge_tree},
         {"overwrite an existing symbolic link after confirmation",
          test_symbolic_link_conflict_can_be_overwritten},
         {"preserve source directory timestamps", test_directory_timestamps_are_preserved},
