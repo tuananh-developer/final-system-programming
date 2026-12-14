@@ -33,8 +33,21 @@ int copy_file_overwrite(const char *src, const char *dst);
 int copy_directory(const char *src, const char *dst);
 
 /*
+ * Copy a symbolic link itself, without following its target.
+ * Access and modification timestamps are preserved where supported.
+ */
+int copy_symlink(const char *src, const char *dst);
+
+/*
+ * Atomically replace a non-directory destination with a copied symbolic link.
+ */
+int copy_symlink_overwrite(const char *src, const char *dst);
+
+/*
  * Non-interactive low-level dispatcher. The destination must not exist.
- * Symbolic links and special files are not supported.
+ * Regular files, directories and symbolic links are supported; other special
+ * files are rejected. File and directory access/modification timestamps are
+ * preserved.
  */
 int copy_path(const char *src, const char *dst);
 
