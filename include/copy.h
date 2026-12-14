@@ -21,8 +21,10 @@ int copy_file(const char *src, const char *dst);
 
 /*
  * Overwrite an existing regular destination in place.
- * The destination inode and its non-content metadata are retained. A private
- * temporary backup is used to restore old contents if copying fails.
+ * The destination inode, ownership, ACLs, and ordinary extended attributes
+ * are retained in typical cases; source access/modification timestamps are
+ * applied. A private temporary backup restores old bytes and timestamps if
+ * an I/O error is detected during the copy.
  */
 int copy_file_overwrite(const char *src, const char *dst);
 
