@@ -544,6 +544,10 @@ static int merge_existing_directory(
                 if (copy_directory(source_child, destination_child) < 0) {
                     saved_errno = errno;
                 }
+            } else if (S_ISLNK(child_source_info.st_mode)) {
+                if (copy_symlink(source_child, destination_child) < 0) {
+                    saved_errno = errno;
+                }
             } else if (copy_file(source_child, destination_child) < 0) {
                 saved_errno = errno;
             }
