@@ -140,6 +140,16 @@ int copy_file(const char *src, const char *dst)
         }
     }
 
+    if (rc == 0) {
+        struct timespec source_times[2] = {
+            fd_st.st_atim,
+            fd_st.st_mtim
+        };
+        if (futimens(dst_fd, source_times) < 0) {
+            rc = -1;
+        }
+    }
+
     if (rc != 0) {
         int saved_errno = errno;
         cleanup_and_fail(saved_errno, buf, dst_fd, src_fd, dst, 1);
