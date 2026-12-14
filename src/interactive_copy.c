@@ -162,7 +162,11 @@ static int copy_stream(int source_fd, int destination_fd)
     }
 }
 
-static int restore_file_contents(int backup_fd, int destination_fd)
+static int restore_file_contents(
+    int backup_fd,
+    int destination_fd,
+    const struct stat *original_info
+)
 {
     if (ftruncate(destination_fd, 0) < 0 ||
         lseek(backup_fd, 0, SEEK_SET) < 0 ||
@@ -171,6 +175,14 @@ static int restore_file_contents(int backup_fd, int destination_fd)
     }
 
     if (copy_stream(backup_fd, destination_fd) < 0) {
+        return -1;
+    }
+
+    struct timespec original_times[2] = {
+        original_info->st_atim,
+        original_info->st_mtim
+    };
+    if (futimens(destination_fd, original_times) < 0) {
         return -1;
     }
 
@@ -278,11 +290,34 @@ int copy_file_overwrite(const char *src, const char *dst)
     destination_modified = 1;
 
     if (lseek(destination_fd, 0, SEEK_SET) < 0 ||
-        copy_stream(source_fd, destination_fd) < 0 ||
+        copy_stream(source_fd, destination_fd) < 0) {
+        saved_errno = errno;
+
+        if (restore_file_contents(
+                backup_fd, destination_fd, &destination_info) < 0) {
+            int restore_errno = errno;
+            keep_backup = 1;
+            fprintf(
+                stderr,
+                "Warning: could not restore the original destination. "
+                "Its backup remains at %s\n",
+                backup_path
+            );
+            saved_errno = restore_errno;
+        }
+        goto cleanup;
+    }
+
+    struct timespec source_times[2] = {
+        source_info.st_atim,
+        source_info.st_mtim
+    };
+    if (futimens(destination_fd, source_times) < 0 ||
         fsync(destination_fd) < 0) {
         saved_errno = errno;
 
-        if (restore_file_contents(backup_fd, destination_fd) < 0) {
+        if (restore_file_contents(
+                backup_fd, destination_fd, &destination_info) < 0) {
             int restore_errno = errno;
             keep_backup = 1;
             fprintf(
@@ -342,6 +377,46 @@ cleanup:
     }
 
     return result;
+}
+
+static int copy_symlink_interactive(
+    const char *src,
+    const char *dst,
+    copy_conflict_handler on_conflict,
+    void *context
+)
+{
+    struct stat destination_info;
+
+    if (lstat(dst, &destination_info) < 0) {
+        if (errno == ENOENT) {
+            return copy_symlink(src, dst);
+        }
+        return -1;
+    }
+
+    if (S_ISDIR(destination_info.st_mode)) {
+        errno = EISDIR;
+        return -1;
+    }
+    if (!S_ISREG(destination_info.st_mode) &&
+        !S_ISLNK(destination_info.st_mode)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+
+    copy_conflict_action action =
+        ask_conflict(src, dst, on_conflict, context);
+
+    if (action == COPY_CONFLICT_SKIP) {
+        return 0;
+    }
+    if (action == COPY_CONFLICT_OVERWRITE) {
+        return copy_symlink_overwrite(src, dst);
+    }
+
+    errno = ECANCELED;
+    return -1;
 }
 
 static int copy_regular_file_interactive(
@@ -459,13 +534,18 @@ static int merge_existing_directory(
         if (lstat(source_child, &child_source_info) < 0) {
             saved_errno = errno;
         } else if (!S_ISREG(child_source_info.st_mode) &&
-                   !S_ISDIR(child_source_info.st_mode)) {
+                   !S_ISDIR(child_source_info.st_mode) &&
+                   !S_ISLNK(child_source_info.st_mode)) {
             saved_errno = ENOTSUP;
         } else if (lstat(destination_child, &child_destination_info) < 0) {
             if (errno != ENOENT) {
                 saved_errno = errno;
             } else if (S_ISDIR(child_source_info.st_mode)) {
                 if (copy_directory(source_child, destination_child) < 0) {
+                    saved_errno = errno;
+                }
+            } else if (S_ISLNK(child_source_info.st_mode)) {
+                if (copy_symlink(source_child, destination_child) < 0) {
                     saved_errno = errno;
                 }
             } else if (copy_file(source_child, destination_child) < 0) {
@@ -491,6 +571,17 @@ static int merge_existing_directory(
                 ) < 0) {
                 saved_errno = errno;
             }
+        } else if (S_ISLNK(child_source_info.st_mode)) {
+            if (S_ISDIR(child_destination_info.st_mode)) {
+                saved_errno = EISDIR;
+            } else if (copy_symlink_interactive(
+                           source_child,
+                           destination_child,
+                           on_conflict,
+                           context
+                       ) < 0) {
+                saved_errno = errno;
+            }
         } else if (S_ISDIR(child_source_info.st_mode)) {
             saved_errno = ENOTDIR;
         } else {
@@ -507,6 +598,16 @@ static int merge_existing_directory(
 
     if (closedir(directory) < 0 && saved_errno == 0) {
         saved_errno = errno;
+    }
+
+    if (saved_errno == 0) {
+        struct timespec source_times[2] = {
+            source_info.st_atim,
+            source_info.st_mtim
+        };
+        if (utimensat(AT_FDCWD, dst, source_times, 0) < 0) {
+            saved_errno = errno;
+        }
     }
 
     if (saved_errno != 0) {
@@ -553,6 +654,41 @@ int copy_path_interactive(
     struct stat source_info;
     if (lstat(src, &source_info) < 0) {
         return -1;
+    }
+
+    if (S_ISLNK(source_info.st_mode)) {
+        struct stat destination_info;
+
+        if (lstat(dst, &destination_info) == 0 &&
+            S_ISDIR(destination_info.st_mode)) {
+            const char *base_name = path_basename(src);
+            if (base_name == NULL || base_name[0] == '\0') {
+                errno = EINVAL;
+                return -1;
+            }
+
+            char *destination_link = join_path(dst, base_name);
+            if (destination_link == NULL) {
+                return -1;
+            }
+
+            int result = copy_symlink_interactive(
+                src,
+                destination_link,
+                on_conflict,
+                context
+            );
+            int saved_errno = errno;
+            free(destination_link);
+            errno = saved_errno;
+            return result;
+        }
+
+        if (lstat(dst, &destination_info) < 0 && errno != ENOENT) {
+            return -1;
+        }
+
+        return copy_symlink_interactive(src, dst, on_conflict, context);
     }
 
     if (S_ISREG(source_info.st_mode)) {

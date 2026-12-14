@@ -2,6 +2,7 @@
 #define _XOPEN_SOURCE 700
 #include "copy.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -528,24 +529,231 @@ done:
     return ok ? 0 : -1;
 }
 
-static int test_symbolic_link_source_rejected(void)
+static int link_target_equals(const char *path, const char *expected)
+{
+    char buffer[4096];
+    ssize_t length = readlink(path, buffer, sizeof(buffer) - 1);
+    if (length < 0) {
+        return 0;
+    }
+    buffer[length] = '\0';
+    return strcmp(buffer, expected) == 0;
+}
+
+static int test_symbolic_link_source_is_preserved(void)
 {
     char *root = new_root();
-    char real_file[4096], link_file[4096], dst[4096];
+    char target[4096], source_link[4096], destination_link[4096];
+    struct timespec wanted[2] = {
+        {1600000500, 345678912},
+        {1600000600, 765432198}
+    };
+    struct stat source_info, destination_info;
     int ok = 0;
 
     if (root == NULL ||
-        make_path(real_file, sizeof(real_file), root, "real.txt") < 0 ||
-        make_path(link_file, sizeof(link_file), root, "link.txt") < 0 ||
-        make_path(dst, sizeof(dst), root, "copy.txt") < 0 ||
-        write_text(real_file, "data") < 0 ||
-        symlink(real_file, link_file) < 0) {
+        make_path(target, sizeof(target), root, "target.txt") < 0 ||
+        make_path(source_link, sizeof(source_link), root, "source-link") < 0 ||
+        make_path(destination_link, sizeof(destination_link), root, "copied-link") < 0 ||
+        write_text(target, "symbolic link target data") < 0 ||
+        symlink("target.txt", source_link) < 0 ||
+        utimensat(AT_FDCWD, source_link, wanted, AT_SYMLINK_NOFOLLOW) < 0 ||
+        lstat(source_link, &source_info) < 0) {
+        goto done;
+    }
+
+    if (copy_path_interactive(source_link, destination_link, NULL, NULL) < 0 ||
+        lstat(destination_link, &destination_info) < 0 ||
+        !S_ISLNK(destination_info.st_mode) ||
+        !link_target_equals(destination_link, "target.txt") ||
+        !has_text(destination_link, "symbolic link target data") ||
+        source_info.st_atim.tv_sec != destination_info.st_atim.tv_sec ||
+        source_info.st_atim.tv_nsec != destination_info.st_atim.tv_nsec ||
+        source_info.st_mtim.tv_sec != destination_info.st_mtim.tv_sec ||
+        source_info.st_mtim.tv_nsec != destination_info.st_mtim.tv_nsec) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_dangling_symbolic_link_is_preserved(void)
+{
+    char *root = new_root();
+    char source_link[4096], destination_link[4096];
+    struct stat link_info;
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(source_link, sizeof(source_link), root, "dangling") < 0 ||
+        make_path(destination_link, sizeof(destination_link), root, "dangling-copy") < 0 ||
+        symlink("missing-target", source_link) < 0 ||
+        copy_path_interactive(source_link, destination_link, NULL, NULL) < 0 ||
+        lstat(destination_link, &link_info) < 0 ||
+        !S_ISLNK(link_info.st_mode) ||
+        !link_target_equals(destination_link, "missing-target")) {
         goto done;
     }
 
     errno = 0;
-    if (copy_path_interactive(link_file, dst, fixed_answer, NULL) != -1 ||
-        errno != ENOTSUP) {
+    if (access(destination_link, F_OK) == 0 || errno != ENOENT) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_nested_symbolic_link_is_preserved(void)
+{
+    char *root = new_root();
+    char source_dir[4096], destination_dir[4096], source_target[4096];
+    char source_link[4096], copied_root[4096], copied_link[4096];
+    struct stat link_info;
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(source_dir, sizeof(source_dir), root, "source-tree") < 0 ||
+        make_path(destination_dir, sizeof(destination_dir), root, "destination") < 0 ||
+        mkdir(source_dir, 0700) < 0 ||
+        mkdir(destination_dir, 0700) < 0 ||
+        make_path(source_target, sizeof(source_target), source_dir, "target.txt") < 0 ||
+        make_path(source_link, sizeof(source_link), source_dir, "shortcut") < 0 ||
+        write_text(source_target, "nested target") < 0 ||
+        symlink("target.txt", source_link) < 0 ||
+        make_path(copied_root, sizeof(copied_root), destination_dir, "source-tree") < 0 ||
+        make_path(copied_link, sizeof(copied_link), copied_root, "shortcut") < 0 ||
+        copy_path_interactive(source_dir, destination_dir, NULL, NULL) < 0 ||
+        lstat(copied_link, &link_info) < 0 ||
+        !S_ISLNK(link_info.st_mode) ||
+        !link_target_equals(copied_link, "target.txt") ||
+        !has_text(copied_link, "nested target")) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_symbolic_link_conflict_can_be_overwritten(void)
+{
+    char *root = new_root();
+    char source_link[4096], destination_link[4096];
+    conflict_state state = {COPY_CONFLICT_OVERWRITE, 0};
+    struct stat link_info;
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(source_link, sizeof(source_link), root, "source-link") < 0 ||
+        make_path(destination_link, sizeof(destination_link), root, "destination-link") < 0 ||
+        symlink("new-target", source_link) < 0 ||
+        symlink("old-target", destination_link) < 0 ||
+        copy_path_interactive(source_link, destination_link, fixed_answer, &state) < 0 ||
+        state.calls != 1 ||
+        lstat(destination_link, &link_info) < 0 ||
+        !S_ISLNK(link_info.st_mode) ||
+        !link_target_equals(destination_link, "new-target")) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_new_symlink_is_added_to_existing_merge_tree(void)
+{
+    char *root = new_root();
+    char source_dir[4096], destination_dir[4096], merge_dir[4096];
+    char source_target[4096], source_link[4096], merged_link[4096];
+    struct stat link_info;
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(source_dir, sizeof(source_dir), root, "source-tree") < 0 ||
+        make_path(destination_dir, sizeof(destination_dir), root, "container") < 0 ||
+        mkdir(source_dir, 0700) < 0 ||
+        mkdir(destination_dir, 0700) < 0 ||
+        make_path(merge_dir, sizeof(merge_dir), destination_dir, "source-tree") < 0 ||
+        mkdir(merge_dir, 0700) < 0 ||
+        make_path(source_target, sizeof(source_target), source_dir, "target.txt") < 0 ||
+        make_path(source_link, sizeof(source_link), source_dir, "shortcut") < 0 ||
+        make_path(merged_link, sizeof(merged_link), merge_dir, "shortcut") < 0 ||
+        write_text(source_target, "merge link target") < 0 ||
+        symlink("target.txt", source_link) < 0 ||
+        copy_path_interactive(source_dir, destination_dir, NULL, NULL) < 0 ||
+        lstat(merged_link, &link_info) < 0 ||
+        !S_ISLNK(link_info.st_mode) ||
+        !link_target_equals(merged_link, "target.txt") ||
+        !has_text(merged_link, "merge link target")) {
+        goto done;
+    }
+
+    ok = 1;
+
+done:
+    if (root != NULL) {
+        (void)remove_tree(root);
+        free(root);
+    }
+    return ok ? 0 : -1;
+}
+
+static int test_directory_timestamps_are_preserved(void)
+{
+    char *root = new_root();
+    char source_dir[4096], destination_dir[4096], copied_dir[4096];
+    char file_path[4096];
+    struct timespec wanted[2] = {
+        {1600000100, 123456789},
+        {1600000200, 987654321}
+    };
+    struct stat source_info, destination_info;
+    int ok = 0;
+
+    if (root == NULL ||
+        make_path(source_dir, sizeof(source_dir), root, "timestamp-source") < 0 ||
+        make_path(destination_dir, sizeof(destination_dir), root, "container") < 0 ||
+        mkdir(source_dir, 0700) < 0 ||
+        mkdir(destination_dir, 0700) < 0 ||
+        make_path(file_path, sizeof(file_path), source_dir, "data.txt") < 0 ||
+        write_text(file_path, "timestamp data") < 0 ||
+        utimensat(AT_FDCWD, source_dir, wanted, 0) < 0 ||
+        stat(source_dir, &source_info) < 0 ||
+        make_path(copied_dir, sizeof(copied_dir), destination_dir, "timestamp-source") < 0 ||
+        copy_path_interactive(source_dir, destination_dir, NULL, NULL) < 0 ||
+        stat(copied_dir, &destination_info) < 0) {
+        goto done;
+    }
+
+    if (source_info.st_mtim.tv_sec != destination_info.st_mtim.tv_sec ||
+        source_info.st_mtim.tv_nsec != destination_info.st_mtim.tv_nsec ||
+        source_info.st_atim.tv_sec != destination_info.st_atim.tv_sec ||
+        source_info.st_atim.tv_nsec != destination_info.st_atim.tv_nsec) {
         goto done;
     }
 
@@ -733,7 +941,16 @@ int main(void)
         {"accept a directory source with a trailing slash",
          test_trailing_slash_source},
         {"reject destination inside source", test_destination_inside_source_rejected},
-        {"reject symbolic-link source", test_symbolic_link_source_rejected},
+        {"preserve a top-level symbolic link without following it",
+         test_symbolic_link_source_is_preserved},
+        {"preserve dangling symbolic links", test_dangling_symbolic_link_is_preserved},
+        {"preserve symbolic links inside copied directories",
+         test_nested_symbolic_link_is_preserved},
+        {"add new symbolic links when merging into an existing directory",
+         test_new_symlink_is_added_to_existing_merge_tree},
+        {"overwrite an existing symbolic link after confirmation",
+         test_symbolic_link_conflict_can_be_overwritten},
+        {"preserve source directory timestamps", test_directory_timestamps_are_preserved},
         {"reject file/directory type conflicts", test_directory_file_type_conflict}
 #ifdef COPY_TEST_WRAP_SYSCALLS
         ,

@@ -97,6 +97,36 @@ if(BUILD_TESTING)
 
     add_test(NAME directory_merge COMMAND test_directory_merge)
     set_tests_properties(directory_merge PROPERTIES TIMEOUT 10)
+
+    add_executable(test_directory_rollback
+        tests/test_directory_rollback.c
+        src/directory_copy.c
+        src/file_copy.c
+    )
+
+    target_include_directories(test_directory_rollback
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+
+    target_compile_options(test_directory_rollback
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+    )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_definitions(test_directory_rollback
+            PRIVATE COPY_TEST_WRAP_SYSCALLS=1
+        )
+        set_property(TARGET test_directory_rollback APPEND_STRING PROPERTY LINK_FLAGS
+            " -Wl,--wrap=read")
+    endif()
+
+    add_test(NAME directory_rollback COMMAND test_directory_rollback)
+    set_tests_properties(directory_rollback PROPERTIES TIMEOUT 10)
 endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
