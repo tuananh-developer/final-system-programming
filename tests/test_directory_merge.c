@@ -2,6 +2,7 @@
 #define _XOPEN_SOURCE 700
 #include "copy.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
