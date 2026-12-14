@@ -86,6 +86,15 @@ if(BUILD_TESTING)
             -Wpedantic
     )
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_definitions(test_directory_merge
+            PRIVATE COPY_TEST_WRAP_SYSCALLS=1
+        )
+        set_property(TARGET test_directory_merge APPEND_STRING PROPERTY LINK_FLAGS
+            " -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=fsync -Wl,--wrap=ftruncate")
+    endif()
+
     add_test(NAME directory_merge COMMAND test_directory_merge)
     set_tests_properties(directory_merge PROPERTIES TIMEOUT 10)
 endif()

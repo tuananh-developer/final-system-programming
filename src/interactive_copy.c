@@ -182,8 +182,11 @@ static int restore_file_contents(int backup_fd, int destination_fd)
  *
  * A private backup in /tmp allows the old bytes to be restored if reading the
  * source, writing the destination, or syncing the destination fails. Because
- * the destination inode is not replaced, its mode, ownership, ACLs, extended
- * attributes, and hard-link identity are retained.
+ * the destination inode is not replaced, its inode identity, hard links,
+ * ownership, ACLs, and ordinary extended attributes are retained. On Linux,
+ * modifying file contents can clear S_ISUID/S_ISGID mode bits (unless the
+ * caller holds CAP_FSETID) and removes the security.capability extended
+ * attribute; this function does not attempt to reapply privilege metadata.
  */
 int copy_file_overwrite(const char *src, const char *dst)
 {
