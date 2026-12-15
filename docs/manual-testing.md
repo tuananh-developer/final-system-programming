@@ -2,7 +2,7 @@
 
 Tài liệu này hướng dẫn kiểm thử **thủ công bằng executable thật** trên Linux. Mỗi chức năng là một kịch bản độc lập: chuẩn bị dữ liệu, chạy chương trình, xác minh kết quả. Không phải script tự động; không cần chạy toàn bộ cùng lúc.
 
-> Thực hiện tại thư mục gốc repository bằng Bash. Dùng thư mục thử nghiệm riêng, không chọn dữ liệu hệ thống hoặc thư mục đang chứa dữ liệu quan trọng.
+> Thực hiện tại thư mục gốc repository bằng Bash. Toàn bộ dữ liệu test được tạo trong một thư mục riêng dưới `/tmp`, không nằm trong repository hoặc `$HOME`. Không chọn dữ liệu hệ thống hay thư mục đang chứa dữ liệu quan trọng. `/tmp` thường được hệ thống dọn theo chính sách tmpfiles khi khởi động hoặc theo tuổi dữ liệu; thời điểm dọn cụ thể tùy cấu hình distro, không nên xem việc tắt máy là bảo đảm tuyệt đối rằng mọi file trong `/tmp` đã bị xóa.
 
 ## 1. Build và chuẩn bị
 
@@ -11,8 +11,8 @@ cmake -S . -B build
 cmake --build build --parallel
 
 BIN="$PWD/build/final_system_programming"
-WORK="$HOME/cp-manual-test"
-mkdir -p "$WORK"
+WORK="$(mktemp -d /tmp/final-system-programming-test.XXXXXX)"
+echo "Test workspace: $WORK"
 "$BIN" --help
 "$BIN" --version
 ```
@@ -409,7 +409,23 @@ test -p "$WORK/19-same-fifo/pipe"
 
 Mong đợi: không unlink source; FIFO vẫn tồn tại.
 
-## 20. Tổng hợp kết quả kiểm thử
+## 20. Dọn dữ liệu test
+
+Sau khi hoàn tất, xóa đúng thư mục workspace đã tạo ở bước 1:
+
+```bash
+rm -rf -- "$WORK"
+```
+
+Lệnh này chỉ xóa thư mục tạm được gán trong biến `WORK`. Có thể kiểm tra đường dẫn trước khi xóa bằng:
+
+```bash
+printf '%s\n' "$WORK"
+```
+
+Không thay bằng `rm -rf /tmp` hoặc xóa toàn bộ `/tmp`. Nếu tắt máy mà chưa dọn thủ công, hệ thống thường sẽ xử lý dữ liệu `/tmp` theo chính sách riêng, nhưng không có bảo đảm chung cho mọi bản phân phối Linux.
+
+## 21. Tổng hợp kết quả kiểm thử
 
 Ghi lại từng mục theo bảng:
 
@@ -446,7 +462,7 @@ cmake --version
 findmnt -T "$WORK"
 ```
 
-## 21. Giới hạn cần nêu khi demo
+## 22. Giới hạn cần nêu khi demo
 
 - Đây là implementation theo hướng POSIX/Linux, hỗ trợ một tập con GNU cp, không phải bản thay thế đầy đủ GNU coreutils cp.
 - Thư mục được copy đệ quy mặc định; `-R/-r` chỉ được chấp nhận như flag tương thích.
@@ -457,7 +473,7 @@ findmnt -T "$WORK"
 - Merge vào thư mục đã tồn tại không transactional: nếu lỗi xảy ra giữa chừng, các entry đã copy trước đó có thể vẫn còn.
 - Backup/restore khi ghi đè chỉ best-effort cho lỗi I/O được phát hiện; không crash-safe hay power-failure atomic.
 
-## 22. Lưu ý khi trình diễn
+## 23. Lưu ý khi trình diễn
 
 Nên demo từng tính năng bằng thư mục test riêng. Dùng:
 - `cmp`, `diff -r`: so nội dung.
