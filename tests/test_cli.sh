@@ -54,6 +54,14 @@ test "$(stat -c %a "$root/src/tree/a")" = "$(stat -c %a "$root/dest/tree/a")"
 test -p "$root/dest/tree/events"
 test "$(stat -c %i "$root/dest/tree/a")" = "$(stat -c %i "$root/dest/tree/b")"
 
+# Refuse to copy a FIFO onto the same inode instead of unlinking the source.
+mkfifo "$root/src/self-fifo"
+if "$program" -f "$root/src/self-fifo" "$root/src/self-fifo"; then
+    echo "copying a special file onto itself unexpectedly succeeded" >&2
+    exit 1
+fi
+test -p "$root/src/self-fifo"
+
 ln -s missing-target "$root/src/dangling"
 "$program" -a "$root/src/dangling" "$root/dest"
 test -L "$root/dest/dangling"
