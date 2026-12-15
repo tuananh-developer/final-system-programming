@@ -1,5 +1,5 @@
 #!/bin/sh
-set -eu
+set -eux
 
 program=$1
 root=$(mktemp -d "/tmp/fsp-cli.XXXXXX")
