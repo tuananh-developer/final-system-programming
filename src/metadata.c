@@ -107,64 +107,138 @@ static int preserve_hardlink(const char *dst, const struct stat *source_info)
 }
 
 #ifdef __linux__
+static int xattr_list_contains(const char *list, size_t list_size,
+                               const char *wanted)
+{
+    size_t offset = 0;
+    while (offset < list_size) {
+        size_t remaining = list_size - offset;
+        size_t length = strnlen(list + offset, remaining);
+        if (length == remaining) {
+            errno = EIO;
+            return -1;
+        }
+        if (strcmp(list + offset, wanted) == 0) {
+            return 1;
+        }
+        offset += length + 1;
+    }
+    return 0;
+}
+
 static int copy_xattrs(const char *src, const char *dst)
 {
-    ssize_t name_bytes = llistxattr(src, NULL, 0);
-    if (name_bytes < 0) {
+    ssize_t source_bytes = llistxattr(src, NULL, 0);
+    if (source_bytes < 0) {
         return -1;
     }
-    if (name_bytes == 0) {
-        return 0;
-    }
-
-    char *names = malloc((size_t)name_bytes);
-    if (names == NULL) {
-        return -1;
-    }
-    name_bytes = llistxattr(src, names, (size_t)name_bytes);
-    if (name_bytes < 0) {
-        int saved_errno = errno;
-        free(names);
-        errno = saved_errno;
+    ssize_t destination_bytes = llistxattr(dst, NULL, 0);
+    if (destination_bytes < 0) {
         return -1;
     }
 
+    char *source_names = source_bytes == 0 ? NULL : malloc((size_t)source_bytes);
+    char *destination_names =
+        destination_bytes == 0 ? NULL : malloc((size_t)destination_bytes);
+    if ((source_bytes > 0 && source_names == NULL) ||
+        (destination_bytes > 0 && destination_names == NULL)) {
+        free(source_names);
+        free(destination_names);
+        return -1;
+    }
+
+    if (source_bytes > 0) {
+        source_bytes = llistxattr(src, source_names, (size_t)source_bytes);
+        if (source_bytes < 0) {
+            int saved_errno = errno;
+            free(source_names);
+            free(destination_names);
+            errno = saved_errno;
+            return -1;
+        }
+    }
+    if (destination_bytes > 0) {
+        destination_bytes = llistxattr(
+            dst, destination_names, (size_t)destination_bytes);
+        if (destination_bytes < 0) {
+            int saved_errno = errno;
+            free(source_names);
+            free(destination_names);
+            errno = saved_errno;
+            return -1;
+        }
+    }
+
+    /* Archive semantics require the destination attribute set to match source. */
     ssize_t offset = 0;
-    while (offset < name_bytes) {
-        size_t remaining = (size_t)(name_bytes - offset);
-        size_t name_length = strnlen(names + offset, remaining);
-        if (name_length == remaining) {
-            free(names);
+    while (offset < destination_bytes) {
+        size_t remaining = (size_t)(destination_bytes - offset);
+        size_t length = strnlen(destination_names + offset, remaining);
+        if (length == remaining) {
+            free(source_names);
+            free(destination_names);
             errno = EIO;
             return -1;
         }
 
-        const char *name = names + offset;
+        const char *name = destination_names + offset;
+        int present = xattr_list_contains(
+            source_names, (size_t)source_bytes, name);
+        if (present < 0) {
+            int saved_errno = errno;
+            free(source_names);
+            free(destination_names);
+            errno = saved_errno;
+            return -1;
+        }
+        if (!present && lremovexattr(dst, name) < 0) {
+            int saved_errno = errno;
+            free(source_names);
+            free(destination_names);
+            errno = saved_errno;
+            return -1;
+        }
+        offset += (ssize_t)length + 1;
+    }
+
+    free(destination_names);
+
+    offset = 0;
+    while (offset < source_bytes) {
+        size_t remaining = (size_t)(source_bytes - offset);
+        size_t name_length = strnlen(source_names + offset, remaining);
+        if (name_length == remaining) {
+            free(source_names);
+            errno = EIO;
+            return -1;
+        }
+
+        const char *name = source_names + offset;
         ssize_t value_length = lgetxattr(src, name, NULL, 0);
         if (value_length < 0) {
             int saved_errno = errno;
-            free(names);
+            free(source_names);
             errno = saved_errno;
             return -1;
         }
 
         void *value = value_length == 0 ? NULL : malloc((size_t)value_length);
         if (value_length > 0 && value == NULL) {
-            free(names);
+            free(source_names);
             return -1;
         }
         if (value_length > 0 &&
             lgetxattr(src, name, value, (size_t)value_length) != value_length) {
             int saved_errno = errno == 0 ? EIO : errno;
             free(value);
-            free(names);
+            free(source_names);
             errno = saved_errno;
             return -1;
         }
         if (lsetxattr(dst, name, value, (size_t)value_length, 0) < 0) {
             int saved_errno = errno;
             free(value);
-            free(names);
+            free(source_names);
             errno = saved_errno;
             return -1;
         }
@@ -173,7 +247,7 @@ static int copy_xattrs(const char *src, const char *dst)
         offset += (ssize_t)name_length + 1;
     }
 
-    free(names);
+    free(source_names);
     return 0;
 }
 #else
