@@ -71,6 +71,11 @@ static int preserve_hardlink(const char *dst, const struct stat *source_info)
     for (hardlink_entry *entry = hardlinks; entry != NULL; entry = entry->next) {
         if (entry->device == source_info->st_dev &&
             entry->inode == source_info->st_ino) {
+            /* The same source operand may be repeated with the same output path. */
+            if (strcmp(entry->destination, dst) == 0) {
+                return 1;
+            }
+
             struct stat destination_info;
             if (lstat(dst, &destination_info) == 0) {
                 if (!S_ISREG(destination_info.st_mode)) {
