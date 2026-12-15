@@ -1,5 +1,5 @@
 #!/bin/sh
-set -eux
+set -eu
 
 program=$1
 root=$(mktemp -d "/tmp/fsp-cli.XXXXXX")
@@ -51,7 +51,7 @@ if command -v setfacl >/dev/null 2>&1; then
     printf 'acl payload\n' > "$root/src/acl.txt"
     setfacl -m u:65534:r-- "$root/src/acl.txt"
     "$program" -a "$root/src/acl.txt" "$root/dest/acl.txt"
-    getfacl -cp "$root/dest/acl.txt" | grep -F 'user:65534:r--' >/dev/null
+    getfacl -cnp "$root/dest/acl.txt" | grep -F 'user:65534:r--' >/dev/null
 fi
 
 echo "CLI integration scenarios passed."
