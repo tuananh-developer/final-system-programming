@@ -46,6 +46,14 @@ python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.fsp-test", b"archive-x
 "$program" -a "$root/src/metadata.txt" "$root/dest/metadata.txt"
 python3 -c 'import os,sys; assert os.getxattr(sys.argv[1], "user.fsp-test") == b"archive-xattr"' "$root/dest/metadata.txt"
 
+# Archive mode removes destination-only attributes rather than retaining stale metadata.
+printf 'clean source metadata\n' > "$root/src/clean-metadata.txt"
+printf 'old destination metadata\n' > "$root/dest/clean-metadata.txt"
+python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.source-only", b"source")' "$root/src/clean-metadata.txt"
+python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.destination-only", b"stale")' "$root/dest/clean-metadata.txt"
+"$program" -a "$root/src/clean-metadata.txt" "$root/dest/clean-metadata.txt"
+python3 -c 'import os,sys; p=sys.argv[1]; assert os.getxattr(p, "user.source-only") == b"source"; assert not os.listxattr(p) or "user.destination-only" not in os.listxattr(p)' "$root/dest/clean-metadata.txt"
+
 # When POSIX ACL tools are installed, archive mode must retain the ACL xattr.
 if command -v setfacl >/dev/null 2>&1; then
     printf 'acl payload\n' > "$root/src/acl.txt"
