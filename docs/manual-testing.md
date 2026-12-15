@@ -275,20 +275,36 @@ cmp "$WORK/08-update/src.txt" "$WORK/08-update/dest.txt"
 
 Mong đợi: source cũ hơn bị bỏ qua; source mới hơn được copy. `-u` chỉ quyết định khi destination đã tồn tại.
 
-## 9. `-v` và các long option
+## 9. \`-v\` và các long option
 
-```bash
+\`\`\`bash
 mkdir -p "$WORK/09-options/dest"
 printf 'verbose\n' > "$WORK/09-options/src.txt"
+printf 'old destination\n' > "$WORK/09-options/dest/src.txt"
+
 "$BIN" --verbose "$WORK/09-options/src.txt" "$WORK/09-options/dest/"
+cmp "$WORK/09-options/src.txt" "$WORK/09-options/dest/src.txt"
+
+printf 'keep destination\n' > "$WORK/09-options/dest/src.txt"
 "$BIN" --no-clobber "$WORK/09-options/src.txt" "$WORK/09-options/dest/"
-```
+grep -Fx 'keep destination' "$WORK/09-options/dest/src.txt"
 
-Các long option được parser hỗ trợ: `--archive`, `--preserve=all`, `--no-clobber`, `--interactive`, `--verbose`, `--update`, `--recursive`, `--help`, `--version`. Có thể kiểm tra alias archive tại mục 14.
+printf 'interactive source\n' > "$WORK/09-options/src.txt"
+printf 'interactive destination\n' > "$WORK/09-options/dest/src.txt"
+printf 's\n' | "$BIN" --interactive "$WORK/09-options/src.txt" "$WORK/09-options/dest/"
+grep -Fx 'interactive destination' "$WORK/09-options/dest/src.txt"
 
-Kiểm tra `--` kết thúc vùng parse option, cho phép dùng tên operand bắt đầu bằng dấu gạch ngang:
+touch -t 202001010000 "$WORK/09-options/src.txt"
+touch -t 203001010000 "$WORK/09-options/dest/src.txt"
+"$BIN" --update "$WORK/09-options/src.txt" "$WORK/09-options/dest/"
+grep -Fx 'interactive destination' "$WORK/09-options/dest/src.txt"
+\`\`\`
 
-```bash
+Các long option được parser hỗ trợ: \`--archive\`, \`--preserve=all\`, \`--no-clobber\`, \`--interactive\`, \`--verbose\`, \`--update\`, \`--recursive\`, \`--help\`, \`--version\`. Có thể kiểm tra alias archive tại mục 14.
+
+Kiểm tra \`--\` kết thúc vùng parse option, cho phép dùng tên operand bắt đầu bằng dấu gạch ngang:
+
+\`\`\`bash
 mkdir -p "$WORK/09-options/dash-dest"
 printf 'dash filename\n' > "$WORK/09-options/-source"
 (
@@ -296,7 +312,7 @@ printf 'dash filename\n' > "$WORK/09-options/-source"
   "$BIN" -- -source dash-dest/
 )
 cmp "$WORK/09-options/-source" "$WORK/09-options/dash-dest/-source"
-```
+\`\`\`
 
 ## 10. Symbolic link và dangling symlink
 
