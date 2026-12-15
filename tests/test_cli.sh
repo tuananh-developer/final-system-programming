@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+program=$1
+root=$(mktemp -d "\${TMPDIR:-/tmp}/fsp-cli.XXXXXX")
+trap 'rm -rf "$root"' EXIT HUP INT TERM
+
+mkdir "$root/src" "$root/dest"
+printf 'one\n' > "$root/src/one.txt"
+printf 'two\n' > "$root/src/two.txt"
+
+"$program" -v "$root/src/one.txt" "$root/src/two.txt" "$root/dest" >"$root/verbose.out"
+cmp "$root/src/one.txt" "$root/dest/one.txt"
+cmp "$root/src/two.txt" "$root/dest/two.txt"
+grep -F "'$root/src/one.txt' -> '$root/dest/one.txt'" "$root/verbose.out" >/dev/null
+
+printf 'keep\n' > "$root/dest/one.txt"
+"$program" -n "$root/src/one.txt" "$root/dest"
+grep -Fx 'keep' "$root/dest/one.txt" >/dev/null
+"$program" -f "$root/src/one.txt" "$root/dest/one.txt"
+cmp "$root/src/one.txt" "$root/dest/one.txt"
+
+printf 'newer\n' > "$root/dest/two.txt"
+touch -t 203001010000 "$root/dest/two.txt"
+"$program" -u "$root/src/two.txt" "$root/dest/two.txt"
+grep -Fx 'newer' "$root/dest/two.txt" >/dev/null
+
+mkdir "$root/src/tree"
+printf 'linked data\n' > "$root/src/tree/a"
+ln "$root/src/tree/a" "$root/src/tree/b"
+mkfifo "$root/src/tree/events"
+chmod 0640 "$root/src/tree/a"
+"$program" -a "$root/src/tree" "$root/dest"
+test -p "$root/dest/tree/events"
+test "$(stat -c %i "$root/dest/tree/a")" = "$(stat -c %i "$root/dest/tree/b")"
+test "$(stat -c %a "$root/src/tree/a")" = "$(stat -c %a "$root/dest/tree/a")"
+
+ln -s missing-target "$root/src/dangling"
+"$program" -a "$root/src/dangling" "$root/dest"
+test -L "$root/dest/dangling"
+test "$(readlink "$root/dest/dangling")" = "missing-target"
+
+echo "CLI integration scenarios passed."
