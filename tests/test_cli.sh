@@ -20,6 +20,20 @@ grep -Fx 'keep' "$root/dest/one.txt" >/dev/null
 "$program" -f "$root/src/one.txt" "$root/dest/one.txt"
 cmp "$root/src/one.txt" "$root/dest/one.txt"
 
+# Default mode overwrites without prompting, as GNU cp does.
+printf 'old default\n' > "$root/dest/default.txt"
+printf 'new default\n' > "$root/src/default.txt"
+"$program" "$root/src/default.txt" "$root/dest/default.txt"
+cmp "$root/src/default.txt" "$root/dest/default.txt"
+
+# Interactive mode honors both skip and overwrite answers.
+printf 'interactive source\n' > "$root/src/interactive.txt"
+printf 'keep this\n' > "$root/dest/interactive.txt"
+printf 's\n' | "$program" -i "$root/src/interactive.txt" "$root/dest/interactive.txt"
+grep -Fx 'keep this' "$root/dest/interactive.txt" >/dev/null
+printf 'o\n' | "$program" -i "$root/src/interactive.txt" "$root/dest/interactive.txt"
+cmp "$root/src/interactive.txt" "$root/dest/interactive.txt"
+
 printf 'newer\n' > "$root/dest/two.txt"
 touch -t 203001010000 "$root/dest/two.txt"
 "$program" -u "$root/src/two.txt" "$root/dest/two.txt"
@@ -34,6 +48,11 @@ chmod 0640 "$root/src/tree/a"
 test -p "$root/dest/tree/events"
 test "$(stat -c %i "$root/dest/tree/a")" = "$(stat -c %i "$root/dest/tree/b")"
 test "$(stat -c %a "$root/src/tree/a")" = "$(stat -c %a "$root/dest/tree/a")"
+
+# A second recursive copy merges into the existing tree and replaces its FIFO.
+"$program" -a "$root/src/tree" "$root/dest"
+test -p "$root/dest/tree/events"
+test "$(stat -c %i "$root/dest/tree/a")" = "$(stat -c %i "$root/dest/tree/b")"
 
 ln -s missing-target "$root/src/dangling"
 "$program" -a "$root/src/dangling" "$root/dest"
