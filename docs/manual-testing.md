@@ -1,279 +1,394 @@
 # Manual Testing Guide — File and Directory Copy Utility
 
-Tài liệu này hướng dẫn kiểm thử **thủ công bằng executable thật** trên Linux. Mỗi chức năng là một kịch bản độc lập: chuẩn bị dữ liệu, chạy chương trình, xác minh kết quả. Không phải script tự động; không cần chạy toàn bộ cùng lúc.
+Tài liệu này bao gồm **luồng demo nhanh** và các kịch bản kiểm thử thủ công bằng executable thật trên Linux. Mục đích là kiểm chứng kết quả trên filesystem, không thay thế bộ CTest tự động.
 
-> Thực hiện tại thư mục gốc repository bằng Bash. Toàn bộ dữ liệu test được tạo trong một thư mục riêng dưới `/tmp`, không nằm trong repository hoặc `$HOME`. Không chọn dữ liệu hệ thống hay thư mục đang chứa dữ liệu quan trọng. `/tmp` thường được hệ thống dọn theo chính sách tmpfiles khi khởi động hoặc theo tuổi dữ liệu; thời điểm dọn cụ thể tùy cấu hình distro, không nên xem việc tắt máy là bảo đảm tuyệt đối rằng mọi file trong `/tmp` đã bị xóa.
+> Chạy lệnh từ thư mục gốc repository bằng Bash. Mọi fixture được tạo dưới `/tmp`, không dùng thư mục cá nhân hoặc dữ liệu thật. Tạo workspace một lần, giữ nguyên biến `WORK` trong terminal cho tới khi dọn dẹp. Không chạy `rm -rf /tmp`.
 
-## 1. Build và chuẩn bị
+## A. Demo nhanh theo slide 11
+
+### A1. Build và chạy CTest
+
+Bản slide dùng thư mục build `build-gnu-cp`:
 
 ```bash
-cmake -S . -B build
-cmake --build build --parallel
+cmake -S . -B build-gnu-cp \
+  -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic -Werror"
+cmake --build build-gnu-cp --parallel
+ctest --test-dir build-gnu-cp --output-on-failure
 
-BIN="$PWD/build/final_system_programming"
+BIN="$PWD/build-gnu-cp/final_system_programming"
+WORK="$(mktemp -d /tmp/fsp-live-demo.XXXXXX)"
+printf 'BIN=%s\nWORK=%s\n' "$BIN" "$WORK"
+```
+
+Mong đợi: build thành công và CTest báo **100% tests passed, 0 tests failed out of 4**. Nếu có target lỗi, dừng demo và đọc lỗi cụ thể; không nói rằng test đã pass.
+
+### A2. Demo cây thư mục, FIFO và hard link
+
+```bash
+mkdir -p "$WORK/src/tree" "$WORK/destination"
+printf 'shared inode payload\n' > "$WORK/src/tree/a"
+ln "$WORK/src/tree/a" "$WORK/src/tree/b"
+mkfifo "$WORK/src/tree/events"
+ln -s a "$WORK/src/tree/current"
+
+"$BIN" -av "$WORK/src/tree" "$WORK/destination/"
+
+cmp "$WORK/src/tree/a" "$WORK/destination/tree/a"
+test -p "$WORK/destination/tree/events"
+test -L "$WORK/destination/tree/current"
+test "$(readlink "$WORK/destination/tree/current")" = "a"
+stat -c '%d:%i %n' \
+  "$WORK/destination/tree/a" "$WORK/destination/tree/b"
+
+test "$(stat -c '%d:%i' "$WORK/destination/tree/a")" = \
+     "$(stat -c '%d:%i' "$WORK/destination/tree/b")" \
+  && echo "HARD LINK: PASS"
+echo "FILE CONTENT: PASS"
+echo "FIFO TYPE: PASS"
+echo "SYMLINK OBJECT: PASS"
+```
+
+Mong đợi: `cmp` không in khác biệt; `test -p` và `test -L` thành công; hai file `a` và `b` ở đích có cùng cặp device/inode. Đây là bằng chứng hard-link topology được giữ lại, không chỉ là nội dung giống nhau.
+
+### A3. Tuỳ chọn demo thêm
+
+- `-n`: chuẩn bị destination đã có, chạy copy và chứng minh nội dung cũ không đổi.
+- `-i`: chạy trực tiếp trong terminal để hiện prompt; trả lời `s` hoặc `o`.
+- `-u`: dùng `touch -t` tạo source cũ hơn destination để chứng minh source bị bỏ qua.
+- Nhiều source: truyền hai file và một thư mục vào cùng một destination directory đã tồn tại.
+- Device node: chỉ chạy trong VM/thư mục thử nghiệm riêng khi có quyền `CAP_MKNOD`; hướng dẫn ở mục 13.
+
+## B. Chuẩn bị chung cho bộ kiểm thử thủ công
+
+Nếu đã chạy phần A, có thể dùng lại `BIN` và `WORK`. Nếu chưa:
+
+```bash
+BIN="$PWD/build-gnu-cp/final_system_programming"
 WORK="$(mktemp -d /tmp/final-system-programming-test.XXXXXX)"
-echo "Test workspace: $WORK"
+printf 'Test workspace: %s\n' "$WORK"
+```
+
+Kiểm tra executable tồn tại:
+
+```bash
+test -x "$BIN" && echo "BINARY: OK"
 "$BIN" --help
 "$BIN" --version
 ```
 
-Nếu build đã tồn tại và muốn build sạch:
+Mỗi bài test dùng thư mục riêng bên dưới `$WORK`. Khi chạy lại một bài, chỉ xóa đúng thư mục bài đó, ví dụ `rm -rf -- "$WORK/03-recursive"`.
+
+## 1. File rỗng, text, binary và file lớn
 
 ```bash
-cmake --build build --clean-first --parallel
+mkdir -p "$WORK/01-files/src" "$WORK/01-files/dest"
+: > "$WORK/01-files/src/empty"
+printf 'text payload\n' > "$WORK/01-files/src/text.txt"
+python3 - "$WORK/01-files/src/binary.bin" "$WORK/01-files/src/large.bin" <<'PY'
+import os, sys
+with open(sys.argv[1], "wb") as f:
+    f.write(bytes(range(256)) * 1024)
+with open(sys.argv[2], "wb") as f:
+    f.write(os.urandom(16 * 1024 * 1024))
+PY
+
+for name in empty text.txt binary.bin large.bin; do
+  "$BIN" "$WORK/01-files/src/$name" "$WORK/01-files/dest/$name" || exit 1
+  cmp "$WORK/01-files/src/$name" "$WORK/01-files/dest/$name" || exit 1
+done
+sha256sum "$WORK/01-files/src/large.bin" "$WORK/01-files/dest/large.bin"
 ```
 
-Mỗi mục dưới đây có thư mục riêng. Nếu chạy lại một mục, xóa đúng thư mục test của mục đó trước khi tạo lại, ví dụ: `rm -rf "$WORK/01-file"`.
+Mong đợi: cả bốn lệnh copy và `cmp` đều thành công; hai SHA-256 của file lớn giống nhau.
 
-## 2. Copy file thường
-
-Chuẩn bị:
+## 2. Đường dẫn đích và đổi tên
 
 ```bash
-mkdir -p "$WORK/01-file/src" "$WORK/01-file/dest"
-printf 'Hello from source\n' > "$WORK/01-file/src/hello.txt"
+mkdir -p "$WORK/02-target/directory"
+printf 'rename payload\n' > "$WORK/02-target/source.txt"
+
+"$BIN" "$WORK/02-target/source.txt" "$WORK/02-target/renamed.txt"
+"$BIN" "$WORK/02-target/source.txt" "$WORK/02-target/directory/"
+cmp "$WORK/02-target/source.txt" "$WORK/02-target/renamed.txt"
+cmp "$WORK/02-target/source.txt" "$WORK/02-target/directory/source.txt"
 ```
 
-Chạy và kiểm tra:
+Mong đợi: khi destination là file path chưa tồn tại, tên đích được dùng nguyên trạng; khi destination là directory, source được đặt vào đó theo basename.
+
+## 3. Copy thư mục đệ quy mặc định
+
+Không truyền `-R` ở lần đầu để chứng minh đệ quy là hành vi mặc định của dự án:
 
 ```bash
-"$BIN" "$WORK/01-file/src/hello.txt" "$WORK/01-file/dest/"
-cat "$WORK/01-file/dest/hello.txt"
-cmp "$WORK/01-file/src/hello.txt" "$WORK/01-file/dest/hello.txt"
-echo $?
+mkdir -p "$WORK/03-recursive/src/level1/level2" \
+         "$WORK/03-recursive/src/empty-dir" \
+         "$WORK/03-recursive/destination"
+printf 'root\n' > "$WORK/03-recursive/src/root.txt"
+printf 'deep\n' > "$WORK/03-recursive/src/level1/level2/deep.txt"
+printf 'hidden\n' > "$WORK/03-recursive/src/.hidden"
+ln -s root.txt "$WORK/03-recursive/src/current"
+
+"$BIN" "$WORK/03-recursive/src" "$WORK/03-recursive/destination"
+test -f "$WORK/03-recursive/destination/src/level1/level2/deep.txt"
+test -f "$WORK/03-recursive/destination/src/.hidden"
+test -d "$WORK/03-recursive/destination/src/empty-dir"
+test -L "$WORK/03-recursive/destination/src/current"
+test "$(readlink "$WORK/03-recursive/destination/src/current")" = "root.txt"
+cmp "$WORK/03-recursive/src/level1/level2/deep.txt" \
+    "$WORK/03-recursive/destination/src/level1/level2/deep.txt"
 ```
 
-Mong đợi: file đích có nội dung giống source; `cmp` trả về `0`.
+Mong đợi: thư mục nhiều tầng, thư mục rỗng, file ẩn và symlink đều xuất hiện ở đúng vị trí.
 
-## 3. Copy file với tên đích khác
+## 4. Cờ đệ quy tương thích `-R`, `-r`, `--recursive`
+
+Các cờ này được chấp nhận nhưng không bật/tắt đệ quy; dự án đã copy thư mục đệ quy mặc định.
 
 ```bash
-mkdir -p "$WORK/02-rename"
-printf 'rename test\n' > "$WORK/02-rename/source.txt"
-"$BIN" "$WORK/02-rename/source.txt" "$WORK/02-rename/result.txt"
-cmp "$WORK/02-rename/source.txt" "$WORK/02-rename/result.txt"
+for flag in -R -r --recursive; do
+  name="$(printf '%s' "$flag" | tr -cd '[:alnum:]')"
+  mkdir -p "$WORK/04-recursive-flags/$name-dest"
+  "$BIN" "$flag" "$WORK/03-recursive/src" "$WORK/04-recursive-flags/$name-dest" || exit 1
+  test -f "$WORK/04-recursive-flags/$name-dest/src/level1/level2/deep.txt" || exit 1
+done
 ```
 
-Mong đợi: chương trình tạo `result.txt` với nội dung giống source.
+Mong đợi: cả ba biến thể đều chạy được và cây thư mục con vẫn được copy.
 
-## 4. Copy thư mục đệ quy
+## 5. Nhiều source trong cùng một lệnh
 
 ```bash
-mkdir -p "$WORK/03-directory/src/sub1/sub2" "$WORK/03-directory/dest"
-printf 'root\n' > "$WORK/03-directory/src/root.txt"
-printf 'level 1\n' > "$WORK/03-directory/src/sub1/one.txt"
-printf 'level 2\n' > "$WORK/03-directory/src/sub1/sub2/two.txt"
+mkdir -p "$WORK/05-multiple/src/tree/sub" "$WORK/05-multiple/dest"
+printf 'first\n' > "$WORK/05-multiple/src/first.txt"
+printf 'second\n' > "$WORK/05-multiple/src/second.txt"
+printf 'nested\n' > "$WORK/05-multiple/src/tree/sub/file.txt"
 
-"$BIN" -R "$WORK/03-directory/src" "$WORK/03-directory/dest"
-diff -r "$WORK/03-directory/src" "$WORK/03-directory/dest/src"
-find "$WORK/03-directory/dest/src" -printf '%y %P\n' | sort
+"$BIN" -v \
+  "$WORK/05-multiple/src/first.txt" \
+  "$WORK/05-multiple/src/second.txt" \
+  "$WORK/05-multiple/src/tree" \
+  "$WORK/05-multiple/dest"
+
+cmp "$WORK/05-multiple/src/first.txt" "$WORK/05-multiple/dest/first.txt"
+cmp "$WORK/05-multiple/src/second.txt" "$WORK/05-multiple/dest/second.txt"
+cmp "$WORK/05-multiple/src/tree/sub/file.txt" \
+    "$WORK/05-multiple/dest/tree/sub/file.txt"
 ```
 
-Mong đợi: cây thư mục con được giữ nguyên, `diff -r` không báo khác biệt. Dự án tự copy thư mục đệ quy; `-R/-r` được chấp nhận để quen cú pháp GNU cp.
+Mong đợi: mỗi source được đặt theo basename trong destination directory; `-v` in mapping source → destination.
 
-## 5. Nhiều source trong một lệnh
+Điều kiện sai — nhiều source nhưng destination không phải directory tồn tại:
 
 ```bash
-mkdir -p "$WORK/04-multiple/src" "$WORK/04-multiple/dest"
-printf 'first\n' > "$WORK/04-multiple/src/first.txt"
-printf 'second\n' > "$WORK/04-multiple/src/second.txt"
-
-"$BIN" -v "$WORK/04-multiple/src/first.txt" \
-  "$WORK/04-multiple/src/second.txt" "$WORK/04-multiple/dest"
-
-cmp "$WORK/04-multiple/src/first.txt" "$WORK/04-multiple/dest/first.txt"
-cmp "$WORK/04-multiple/src/second.txt" "$WORK/04-multiple/dest/second.txt"
+if "$BIN" "$WORK/05-multiple/src/first.txt" \
+          "$WORK/05-multiple/src/second.txt" \
+          "$WORK/05-multiple/not-a-directory"; then
+  echo "UNEXPECTED SUCCESS"
+else
+  echo "EXPECTED FAILURE: multiple sources require a destination directory"
+fi
 ```
 
-Mong đợi: hai file được đặt vào destination theo basename và `-v` in mapping source → destination.
-
-Kiểm tra điều kiện sai (nhiều source nhưng đích không phải thư mục tồn tại):
+## 6. Merge vào thư mục đích đã tồn tại
 
 ```bash
-"$BIN" "$WORK/04-multiple/src/first.txt" \
-  "$WORK/04-multiple/src/second.txt" "$WORK/04-multiple/not-a-directory"
+mkdir -p "$WORK/06-merge/src/sub" "$WORK/06-merge/dest/src/sub"
+printf 'new root\n' > "$WORK/06-merge/src/root.txt"
+printf 'new nested\n' > "$WORK/06-merge/src/sub/nested.txt"
+printf 'source replaces this\n' > "$WORK/06-merge/src/sub/conflict.txt"
+printf 'destination-only\n' > "$WORK/06-merge/dest/src/keep.txt"
+printf 'old version\n' > "$WORK/06-merge/dest/src/sub/conflict.txt"
+
+"$BIN" -f "$WORK/06-merge/src" "$WORK/06-merge/dest"
+
+cmp "$WORK/06-merge/src/root.txt" "$WORK/06-merge/dest/src/root.txt"
+cmp "$WORK/06-merge/src/sub/nested.txt" "$WORK/06-merge/dest/src/sub/nested.txt"
+cmp "$WORK/06-merge/src/sub/conflict.txt" "$WORK/06-merge/dest/src/sub/conflict.txt"
+test -f "$WORK/06-merge/dest/src/keep.txt"
 ```
 
-Mong đợi: lệnh thất bại và báo destination phải là thư mục.
+Mong đợi: file mới được thêm, file xung đột được xử lý theo policy, file chỉ có ở destination vẫn còn. Đây là merge, không phải mirror; chương trình không xóa entry thừa ở destination.
 
-## 6. Chính sách ghi đè mặc định và `-f`
+## 7. Chính sách xung đột: mặc định, `-f`, `-n`, `-i`
 
-Mặc định chương trình ghi đè mà không hỏi:
+### 7.1. Mặc định và `-f`: overwrite không hỏi
 
 ```bash
-mkdir -p "$WORK/06-overwrite"
-printf 'old\n' > "$WORK/06-overwrite/dest.txt"
-printf 'new\n' > "$WORK/06-overwrite/src.txt"
-"$BIN" "$WORK/06-overwrite/src.txt" "$WORK/06-overwrite/dest.txt"
-cat "$WORK/06-overwrite/dest.txt"
-cmp "$WORK/06-overwrite/src.txt" "$WORK/06-overwrite/dest.txt"
+mkdir -p "$WORK/07-overwrite"
+printf 'new source\n' > "$WORK/07-overwrite/src.txt"
+printf 'old destination\n' > "$WORK/07-overwrite/dest.txt"
+"$BIN" "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
+cmp "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
 ```
 
-Mong đợi: destination có nội dung `new`.
-
-`-f` cũng chọn ghi đè không hỏi:
+Lặp lại với `-f` sau khi đổi nội dung source:
 
 ```bash
-printf 'again\n' > "$WORK/06-overwrite/src.txt"
-"$BIN" -f "$WORK/06-overwrite/src.txt" "$WORK/06-overwrite/dest.txt"
-cmp "$WORK/06-overwrite/src.txt" "$WORK/06-overwrite/dest.txt"
+printf 'force overwrite\n' > "$WORK/07-overwrite/src.txt"
+"$BIN" -f "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
+cmp "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
 ```
 
-Lưu ý: `-f` trong dự án này chọn chế độ overwrite; chưa mô phỏng đầy đủ mọi trường hợp retry của GNU cp.
-
-## 7. `-i`: hỏi trước khi ghi đè
-
-Chuẩn bị hai file cùng tên:
+### 7.2. `-n`: giữ nguyên destination
 
 ```bash
-mkdir -p "$WORK/07-interactive"
-printf 'source version\n' > "$WORK/07-interactive/src.txt"
-printf 'destination version\n' > "$WORK/07-interactive/dest.txt"
+printf 'source should not replace\n' > "$WORK/07-overwrite/src.txt"
+printf 'keep this destination\n' > "$WORK/07-overwrite/dest.txt"
+"$BIN" -n "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
+grep -Fx 'keep this destination' "$WORK/07-overwrite/dest.txt"
 ```
 
-Trả lời `s` để bỏ qua:
+Mong đợi: destination vẫn giữ nội dung cũ.
+
+### 7.3. `-i`: prompt tương tác
+
+Để người nghe thấy prompt thật, chạy lệnh trực tiếp và nhập câu trả lời trong terminal:
 
 ```bash
-printf 's\n' | "$BIN" -i "$WORK/07-interactive/src.txt" "$WORK/07-interactive/dest.txt"
-cat "$WORK/07-interactive/dest.txt"
+"$BIN" -i "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
 ```
 
-Mong đợi: nội dung vẫn là `destination version`.
-
-Trả lời `o` để ghi đè:
+Các lựa chọn: `o` overwrite, `s` skip, `a` overwrite all, `n` skip all, `c` hoặc `q` cancel. Khi cần kiểm tra tự động không tương tác, có thể gửi câu trả lời qua pipe:
 
 ```bash
-printf 'o\n' | "$BIN" -i "$WORK/07-interactive/src.txt" "$WORK/07-interactive/dest.txt"
-cmp "$WORK/07-interactive/src.txt" "$WORK/07-interactive/dest.txt"
+printf 's\n' | "$BIN" -i "$WORK/07-overwrite/src.txt" "$WORK/07-overwrite/dest.txt"
 ```
 
-Các lựa chọn khác: `a` = overwrite all, `n` = skip all, `c/q` = cancel.
+Lưu ý: dùng pipe chỉ để kiểm tra nhánh xử lý câu trả lời; nó không minh họa thao tác nhập trực tiếp của người dùng.
 
-## 8. `-n`: không ghi đè
+## 8. `-u`: chỉ cập nhật khi source mới hơn
 
 ```bash
-mkdir -p "$WORK/08-no-clobber"
-printf 'source\n' > "$WORK/08-no-clobber/src.txt"
-printf 'keep destination\n' > "$WORK/08-no-clobber/dest.txt"
+mkdir -p "$WORK/08-update"
+printf 'source old\n' > "$WORK/08-update/src.txt"
+printf 'destination newer\n' > "$WORK/08-update/dest.txt"
+touch -t 202001010000 "$WORK/08-update/src.txt"
+touch -t 203001010000 "$WORK/08-update/dest.txt"
+"$BIN" -u "$WORK/08-update/src.txt" "$WORK/08-update/dest.txt"
+grep -Fx 'destination newer' "$WORK/08-update/dest.txt"
 
-"$BIN" -n "$WORK/08-no-clobber/src.txt" "$WORK/08-no-clobber/dest.txt"
-cat "$WORK/08-no-clobber/dest.txt"
+touch -t 204001010000 "$WORK/08-update/src.txt"
+"$BIN" -u "$WORK/08-update/src.txt" "$WORK/08-update/dest.txt"
+cmp "$WORK/08-update/src.txt" "$WORK/08-update/dest.txt"
 ```
 
-Mong đợi: destination vẫn là `keep destination`.
+Mong đợi: source cũ hơn bị bỏ qua; source mới hơn được copy. `-u` chỉ quyết định khi destination đã tồn tại.
 
-## 9. `-u`: chỉ cập nhật khi source mới hơn
+## 9. `-v` và các long option
 
 ```bash
-mkdir -p "$WORK/09-update"
-printf 'source old\n' > "$WORK/09-update/src.txt"
-printf 'destination newer\n' > "$WORK/09-update/dest.txt"
-touch -t 202001010000 "$WORK/09-update/src.txt"
-touch -t 203001010000 "$WORK/09-update/dest.txt"
-stat -c '%y %n' "$WORK/09-update/src.txt" "$WORK/09-update/dest.txt"
-
-"$BIN" -u "$WORK/09-update/src.txt" "$WORK/09-update/dest.txt"
-cat "$WORK/09-update/dest.txt"
+mkdir -p "$WORK/09-options/dest"
+printf 'verbose\n' > "$WORK/09-options/src.txt"
+"$BIN" --verbose "$WORK/09-options/src.txt" "$WORK/09-options/dest/"
+"$BIN" --no-clobber "$WORK/09-options/src.txt" "$WORK/09-options/dest/"
 ```
 
-Mong đợi: destination vẫn là `destination newer`, vì source cũ hơn.
+Các long option được parser hỗ trợ: `--archive`, `--preserve=all`, `--no-clobber`, `--interactive`, `--verbose`, `--update`, `--recursive`, `--help`, `--version`. Có thể kiểm tra alias archive tại mục 14.
 
-Thử chiều ngược lại:
+Kiểm tra `--` kết thúc vùng parse option, cho phép dùng tên operand bắt đầu bằng dấu gạch ngang:
 
 ```bash
-touch -t 203501010000 "$WORK/09-update/src.txt"
-"$BIN" -u "$WORK/09-update/src.txt" "$WORK/09-update/dest.txt"
-cat "$WORK/09-update/dest.txt"
+mkdir -p "$WORK/09-options/dash-dest"
+printf 'dash filename\n' > "$WORK/09-options/-source"
+(
+  cd "$WORK/09-options"
+  "$BIN" -- -source dash-dest/
+)
+cmp "$WORK/09-options/-source" "$WORK/09-options/dash-dest/-source"
 ```
 
-Mong đợi: destination được cập nhật. `-u` được đánh giá khi có xung đột đích; ví dụ này dùng file thường.
-
-## 10. `-v`: hiển thị thao tác
+## 10. Symbolic link và dangling symlink
 
 ```bash
-mkdir -p "$WORK/10-verbose"
-printf 'verbose demo\n' > "$WORK/10-verbose/src.txt"
-"$BIN" -v "$WORK/10-verbose/src.txt" "$WORK/10-verbose/dest.txt"
+mkdir -p "$WORK/10-symlink/src" "$WORK/10-symlink/dest"
+printf 'real data\n' > "$WORK/10-symlink/src/real.txt"
+ln -s real.txt "$WORK/10-symlink/src/current"
+ln -s missing-target "$WORK/10-symlink/src/dangling"
+
+"$BIN" -a "$WORK/10-symlink/src/current" "$WORK/10-symlink/dest/"
+"$BIN" -a "$WORK/10-symlink/src/dangling" "$WORK/10-symlink/dest/"
+test -L "$WORK/10-symlink/dest/current"
+test -L "$WORK/10-symlink/dest/dangling"
+test "$(readlink "$WORK/10-symlink/dest/current")" = "real.txt"
+test "$(readlink "$WORK/10-symlink/dest/dangling")" = "missing-target"
 ```
 
-Mong đợi: terminal in đường dẫn source → destination; file vẫn được copy chính xác.
+Mong đợi: đích là chính symlink, không phải bản copy của file mà link trỏ tới. Dangling symlink cũng được giữ lại.
 
-## 11. Symbolic link
-
-```bash
-mkdir -p "$WORK/11-symlink/src" "$WORK/11-symlink/dest"
-printf 'real data\n' > "$WORK/11-symlink/src/real.txt"
-ln -s real.txt "$WORK/11-symlink/src/link.txt"
-ln -s missing-target "$WORK/11-symlink/src/dangling"
-
-"$BIN" -a "$WORK/11-symlink/src/link.txt" "$WORK/11-symlink/dest/"
-"$BIN" -a "$WORK/11-symlink/src/dangling" "$WORK/11-symlink/dest/"
-
-test -L "$WORK/11-symlink/dest/link.txt"
-test -L "$WORK/11-symlink/dest/dangling"
-readlink "$WORK/11-symlink/dest/link.txt"
-readlink "$WORK/11-symlink/dest/dangling"
-```
-
-Mong đợi: cả hai destination đều là symlink; `readlink` in ra `real.txt` và `missing-target`. Dangling link cũng phải được copy mà không đi theo target.
-
-## 12. FIFO (named pipe)
+## 11. FIFO (named pipe)
 
 ```bash
-mkdir -p "$WORK/12-fifo/src" "$WORK/12-fifo/dest"
-mkfifo "$WORK/12-fifo/src/events"
-"$BIN" -a "$WORK/12-fifo/src/events" "$WORK/12-fifo/dest/events"
-stat -c '%F %a %n' "$WORK/12-fifo/src/events" "$WORK/12-fifo/dest/events"
-test -p "$WORK/12-fifo/dest/events"
+mkdir -p "$WORK/11-fifo/src" "$WORK/11-fifo/dest"
+mkfifo "$WORK/11-fifo/src/events"
+"$BIN" -a "$WORK/11-fifo/src/events" "$WORK/11-fifo/dest/events"
+test -p "$WORK/11-fifo/dest/events"
+stat -c '%F %a %n' "$WORK/11-fifo/src/events" "$WORK/11-fifo/dest/events"
 ```
 
 Mong đợi: `test -p` thành công; destination được nhận diện là FIFO.
 
-## 13. Hard link: kiểm tra inode
+## 12. Hard link và inode
 
 ```bash
-mkdir -p "$WORK/13-hardlink/src" "$WORK/13-hardlink/dest"
-printf 'shared inode content\n' > "$WORK/13-hardlink/src/a.txt"
-ln "$WORK/13-hardlink/src/a.txt" "$WORK/13-hardlink/src/b.txt"
-stat -c '%i %n' "$WORK/13-hardlink/src/a.txt" "$WORK/13-hardlink/src/b.txt"
+mkdir -p "$WORK/12-hardlink/src" "$WORK/12-hardlink/dest"
+printf 'same inode\n' > "$WORK/12-hardlink/src/a"
+ln "$WORK/12-hardlink/src/a" "$WORK/12-hardlink/src/b"
+stat -c '%d:%i %n' "$WORK/12-hardlink/src/a" "$WORK/12-hardlink/src/b"
 
-"$BIN" -a "$WORK/13-hardlink/src" "$WORK/13-hardlink/dest"
-stat -c '%i %n' "$WORK/13-hardlink/dest/src/a.txt" "$WORK/13-hardlink/dest/src/b.txt"
-
-test "$(stat -c %i "$WORK/13-hardlink/dest/src/a.txt")" = \
-     "$(stat -c %i "$WORK/13-hardlink/dest/src/b.txt")"
+"$BIN" -a "$WORK/12-hardlink/src" "$WORK/12-hardlink/dest"
+stat -c '%d:%i %n' "$WORK/12-hardlink/dest/src/a" "$WORK/12-hardlink/dest/src/b"
+test "$(stat -c '%d:%i' "$WORK/12-hardlink/dest/src/a")" = \
+     "$(stat -c '%d:%i' "$WORK/12-hardlink/dest/src/b")"
 ```
 
-Mong đợi: hai file đích có cùng inode number. Chỉ so sánh nội dung bằng `cmp` không đủ chứng minh hard-link topology được giữ.
+Mong đợi: hai pathname đích cùng device/inode. Không dùng mỗi `cmp` để kết luận hard link được bảo toàn.
 
-## 14. Archive mode `-a`: mode, xattrs, ACL và ownership
+## 13. Character/block device node (tùy chọn, cần quyền)
+
+Chỉ chạy trong VM hoặc môi trường test dùng riêng. Không tạo device node trong `/dev` hoặc thư mục hệ thống. Nếu `mknod` bị từ chối, ghi nhận SKIP do quyền/môi trường.
+
+```bash
+mkdir -p "$WORK/13-device/src" "$WORK/13-device/dest"
+sudo mknod -m 0600 "$WORK/13-device/src/char-1-3" c 1 3
+sudo mknod -m 0600 "$WORK/13-device/src/block-0-0" b 0 0
+sudo "$BIN" -a "$WORK/13-device/src" "$WORK/13-device/dest"
+test -c "$WORK/13-device/dest/src/char-1-3"
+test -b "$WORK/13-device/dest/src/block-0-0"
+stat -c '%F %t:%T %n' \
+  "$WORK/13-device/src/char-1-3" "$WORK/13-device/dest/src/char-1-3" \
+  "$WORK/13-device/src/block-0-0" "$WORK/13-device/dest/src/block-0-0"
+```
+
+Mong đợi: một character device và một block device được tạo với cùng major/minor. Đây là test phụ thuộc quyền; không xem `Operation not permitted` là lỗi logic nếu môi trường không cấp quyền.
+
+## 14. Archive mode: mode, xattrs, ACL, ownership và alias
 
 ### 14.1. Permission bits
 
 ```bash
-mkdir -p "$WORK/14-mode/src" "$WORK/14-mode/dest"
-printf 'permission test\n' > "$WORK/14-mode/src/data.txt"
-chmod 0640 "$WORK/14-mode/src/data.txt"
-"$BIN" -a "$WORK/14-mode/src/data.txt" "$WORK/14-mode/dest/data.txt"
-stat -c '%a %n' "$WORK/14-mode/src/data.txt" "$WORK/14-mode/dest/data.txt"
+mkdir -p "$WORK/14-mode"
+printf 'mode test\n' > "$WORK/14-mode/src"
+chmod 0640 "$WORK/14-mode/src"
+"$BIN" -a "$WORK/14-mode/src" "$WORK/14-mode/dest"
+stat -c '%a %n' "$WORK/14-mode/src" "$WORK/14-mode/dest"
 ```
 
-Mong đợi: mode bits source và destination bằng nhau (ví dụ `640`).
+Mong đợi: mode source và destination giống nhau, ví dụ `640`.
 
-### 14.2. Extended attributes (Linux)
+### 14.2. Extended attributes
 
-Cần Python 3 và filesystem hỗ trợ user xattrs:
+Cần Linux và filesystem hỗ trợ user xattr:
 
 ```bash
 mkdir -p "$WORK/14-xattr"
-printf 'xattr payload\n' > "$WORK/14-xattr/src.txt"
-python3 - "$WORK/14-xattr/src.txt" <<'PY'
+printf 'xattr payload\n' > "$WORK/14-xattr/src"
+python3 - "$WORK/14-xattr/src" <<'PY'
 import os, sys
 os.setxattr(sys.argv[1], "user.demo", b"hello-xattr")
 PY
-
-"$BIN" -a "$WORK/14-xattr/src.txt" "$WORK/14-xattr/dest.txt"
-python3 - "$WORK/14-xattr/dest.txt" <<'PY'
+"$BIN" -a "$WORK/14-xattr/src" "$WORK/14-xattr/dest"
+python3 - "$WORK/14-xattr/dest" <<'PY'
 import os, sys
 value = os.getxattr(sys.argv[1], "user.demo")
 print(value)
@@ -281,66 +396,65 @@ assert value == b"hello-xattr"
 PY
 ```
 
-Mong đợi: in `b'hello-xattr'`. Nếu filesystem báo `Operation not supported`, ghi nhận môi trường không hỗ trợ và thử trên filesystem Linux có xattrs.
+Mong đợi: giá trị xattr là `hello-xattr`. Nếu filesystem trả `Operation not supported`, ghi nhận SKIP theo môi trường.
 
-### 14.3. POSIX ACL (nếu cài acl tools)
+### 14.3. POSIX ACL
+
+Cần cài `acl` tools:
 
 ```bash
 command -v setfacl
 command -v getfacl
-```
-
-Nếu có cả hai lệnh:
-
-```bash
 mkdir -p "$WORK/14-acl"
-printf 'acl payload\n' > "$WORK/14-acl/src.txt"
-setfacl -m u:65534:r-- "$WORK/14-acl/src.txt"
-getfacl -cp "$WORK/14-acl/src.txt"
-
-"$BIN" -a "$WORK/14-acl/src.txt" "$WORK/14-acl/dest.txt"
-getfacl -cp "$WORK/14-acl/dest.txt"
+printf 'acl payload\n' > "$WORK/14-acl/src"
+setfacl -m u:65534:r-- "$WORK/14-acl/src"
+getfacl -cpn "$WORK/14-acl/src"
+"$BIN" -a "$WORK/14-acl/src" "$WORK/14-acl/dest"
+getfacl -cpn "$WORK/14-acl/dest"
+getfacl -cpn "$WORK/14-acl/dest" | grep -Fx 'user:65534:r--'
 ```
 
-Mong đợi: ACL entry `user:65534:r--` có mặt trên destination. Nếu chưa cài `setfacl/getfacl`, đánh dấu SKIP.
+Mong đợi: entry số `user:65534:r--` xuất hiện ở cả source và destination. Dùng `-n` của `getfacl` để tránh in tên tài khoản thay cho UID.
 
-### 14.4. Ownership (phụ thuộc quyền)
+### 14.4. Ownership (cần quyền phù hợp)
 
 ```bash
 mkdir -p "$WORK/14-owner"
-printf 'owner test\n' > "$WORK/14-owner/src.txt"
-stat -c '%u:%g %n' "$WORK/14-owner/src.txt"
-"$BIN" -a "$WORK/14-owner/src.txt" "$WORK/14-owner/dest.txt"
-stat -c '%u:%g %n' "$WORK/14-owner/dest.txt"
+printf 'owner payload\n' > "$WORK/14-owner/src"
+sudo chown 65534:65534 "$WORK/14-owner/src"
+stat -c '%u:%g %n' "$WORK/14-owner/src"
+sudo "$BIN" -a "$WORK/14-owner/src" "$WORK/14-owner/dest"
+stat -c '%u:%g %n' "$WORK/14-owner/dest"
 ```
 
-Mong đợi: owner/group được giữ khi user chạy có đủ quyền. Nếu không đủ quyền, archive mode có thể báo lỗi. Không cần chạy toàn bộ chương trình bằng root chỉ để demo các mục khác.
+Mong đợi: UID:GID ở đích trùng nguồn khi người chạy có đủ quyền. Nếu không được cấp quyền, đánh dấu SKIP/ghi nhận giới hạn môi trường.
 
-## 15. Character/block device node (tùy chọn, cần quyền)
+### 14.5. Kiểm tra alias archive
 
-Chỉ thử trong VM hoặc môi trường test dùng riêng. Tạo device node cần quyền `CAP_MKNOD`, có thể bị container hoặc filesystem chặn. Không tạo node tùy tiện trong `/dev` hay thư mục hệ thống.
-
-Nếu môi trường đã có sẵn một device node thử nghiệm an toàn, copy với `-a`, rồi xác minh bằng:
+`-a`, `-p`, `--archive` và `--preserve=all` đều bật archive mode trong dự án này:
 
 ```bash
-stat -c '%F %t:%T %n' /path/to/source-device /path/to/copied-device
+for option in -a -p --archive --preserve=all; do
+  target="$WORK/14-alias/$(printf '%s' "$option" | tr -cd '[:alnum:]')"
+  mkdir -p "$(dirname "$target")"
+  "$BIN" "$option" "$WORK/14-mode/src" "$target" || exit 1
+  test "$(stat -c %a "$target")" = "$(stat -c %a "$WORK/14-mode/src")" || exit 1
+done
 ```
 
-Nếu nhận `Operation not permitted`, ghi nhận giới hạn quyền và đánh dấu SKIP; không xem đó là bằng chứng chức năng không tồn tại.
+Lưu ý: `-p` là alias riêng của dự án cho archive mode rộng hơn; không tuyên bố giống semantics GNU cp `-p`.
 
-## 16. UNIX-domain socket: xác nhận bị từ chối
+## 15. UNIX-domain socket bị từ chối
 
-Socket là endpoint đang hoạt động, không phải file dữ liệu có thể copy nguyên trạng. Dự án chủ động từ chối loại này.
-
-Terminal 1 — tạo socket tạm:
+Một socket đang hoạt động không phải file dữ liệu có thể copy nguyên trạng. Tạo socket trong terminal 1:
 
 ```bash
-mkdir -p "$WORK/16-socket"
-python3 - "$WORK/16-socket/live.sock" <<'PY'
+mkdir -p "$WORK/15-socket"
+python3 - "$WORK/15-socket/live.sock" <<'PY'
 import socket, sys, time
 s = socket.socket(socket.AF_UNIX)
 s.bind(sys.argv[1])
-print("Socket ready; press Ctrl+C to stop.")
+print("Socket ready; keep this terminal running.")
 try:
     time.sleep(120)
 finally:
@@ -348,138 +462,160 @@ finally:
 PY
 ```
 
-Trong lúc tiến trình trên đang chạy, mở terminal 2:
+Trong terminal 2, dùng cùng biến `BIN` và `WORK` (hoặc copy đúng giá trị đường dẫn đã in):
 
 ```bash
-"$BIN" -a "$WORK/16-socket/live.sock" "$WORK/16-socket/copied.sock"
+"$BIN" -a "$WORK/15-socket/live.sock" "$WORK/15-socket/copied.sock"
+test -S "$WORK/15-socket/live.sock"
+test ! -e "$WORK/15-socket/copied.sock"
 ```
 
-Mong đợi: lệnh thất bại với lỗi không hỗ trợ (thường là `Operation not supported`). Đây là giới hạn có chủ đích.
+Mong đợi: copy thất bại với lỗi không hỗ trợ (thường `Operation not supported`); source socket vẫn còn và destination không được tạo. Dừng terminal 1 bằng Ctrl+C.
 
-## 17. Merge vào thư mục đích đã tồn tại
+## 16. Safety: cùng file, cùng inode và thư mục con của chính nó
+
+### 16.1. Copy file lên chính nó
 
 ```bash
-mkdir -p "$WORK/17-merge/src/sub" "$WORK/17-merge/dest/src"
-printf 'new root\n' > "$WORK/17-merge/src/root.txt"
-printf 'new nested\n' > "$WORK/17-merge/src/sub/nested.txt"
-printf 'old file\n' > "$WORK/17-merge/dest/src/old.txt"
-
-"$BIN" -a "$WORK/17-merge/src" "$WORK/17-merge/dest"
-find "$WORK/17-merge/dest/src" -type f -printf '%P\n' | sort
+mkdir -p "$WORK/16-safety"
+printf 'preserve original\n' > "$WORK/16-safety/file"
+if "$BIN" -f "$WORK/16-safety/file" "$WORK/16-safety/file"; then
+  echo "UNEXPECTED SUCCESS"
+else
+  echo "EXPECTED FAILURE"
+fi
+grep -Fx 'preserve original' "$WORK/16-safety/file"
 ```
 
-Mong đợi:
-- File mới xuất hiện tại destination.
-- File chỉ có ở destination như `old.txt` vẫn còn.
-- Đây là merge, không phải mirror; chương trình không tự xóa file thừa của destination.
-
-## 18. Timestamps
+### 16.2. Hai hard link cùng inode
 
 ```bash
-mkdir -p "$WORK/18-time/src" "$WORK/18-time/dest"
-printf 'timestamp test\n' > "$WORK/18-time/src/file.txt"
-touch -t 202402031234 "$WORK/18-time/src/file.txt"
-"$BIN" -a "$WORK/18-time/src/file.txt" "$WORK/18-time/dest/file.txt"
-stat -c '%y %n' "$WORK/18-time/src/file.txt" "$WORK/18-time/dest/file.txt"
+printf 'same inode content\n' > "$WORK/16-safety/a"
+ln "$WORK/16-safety/a" "$WORK/16-safety/b"
+stat -c '%d:%i %n' "$WORK/16-safety/a" "$WORK/16-safety/b"
+if "$BIN" -f "$WORK/16-safety/a" "$WORK/16-safety/b"; then
+  echo "UNEXPECTED SUCCESS"
+else
+  echo "EXPECTED FAILURE"
+fi
+stat -c '%d:%i %n' "$WORK/16-safety/a" "$WORK/16-safety/b"
 ```
 
-Mong đợi: atime/mtime được bảo toàn trong giới hạn filesystem và quyền hiện tại. `stat` ở đây hiển thị mtime; để xem cả atime dùng `stat -c '%x %y %n' <file>`.
+Mong đợi: hai trường hợp bị từ chối, dữ liệu gốc và quan hệ hard link không bị phá.
 
-## 19. Copy vào chính file / cùng inode
-
-File thường:
+### 16.3. Không copy thư mục vào chính nó hoặc vào cây con
 
 ```bash
-mkdir -p "$WORK/19-same-file"
-printf 'keep me\n' > "$WORK/19-same-file/file.txt"
-"$BIN" -f "$WORK/19-same-file/file.txt" "$WORK/19-same-file/file.txt"
-cat "$WORK/19-same-file/file.txt"
+mkdir -p "$WORK/16-safety/tree/sub"
+printf 'inside\n' > "$WORK/16-safety/tree/file.txt"
+
+if "$BIN" "$WORK/16-safety/tree" "$WORK/16-safety/tree"; then
+  echo "UNEXPECTED SUCCESS: same directory"
+else
+  echo "EXPECTED FAILURE: same directory"
+fi
+
+if "$BIN" "$WORK/16-safety/tree" "$WORK/16-safety/tree/sub/nested-copy"; then
+  echo "UNEXPECTED SUCCESS: destination inside source"
+else
+  echo "EXPECTED FAILURE: destination inside source"
+fi
+
+test -f "$WORK/16-safety/tree/file.txt"
+test ! -e "$WORK/16-safety/tree/sub/nested-copy"
 ```
 
-Mong đợi: thao tác bị từ chối và source vẫn còn nguyên.
+Mong đợi: cả hai thao tác bị từ chối; source vẫn giữ nguyên và không xuất hiện cây copy lồng vô hạn.
 
-FIFO:
+## 17. Rollback khi cây đích mới gặp lỗi giữa chừng
+
+Bài test này cần chứng minh **đã tạo ít nhất một entry ở đích trước khi gặp socket**, sau đó toàn bộ cây đích mới được dọn. Vì thứ tự `readdir()` phụ thuộc filesystem, script dưới đây tạo file cho đến khi quan sát thấy một file thường đứng trước socket trong thứ tự liệt kê thực tế.
 
 ```bash
-mkdir -p "$WORK/19-same-fifo"
-mkfifo "$WORK/19-same-fifo/pipe"
-"$BIN" -f "$WORK/19-same-fifo/pipe" "$WORK/19-same-fifo/pipe"
-test -p "$WORK/19-same-fifo/pipe"
+mkdir -p "$WORK/17-rollback/src/payload" "$WORK/17-rollback/dest"
+python3 - "$WORK/17-rollback/src/payload" <<'PY'
+import os, socket, sys
+root = sys.argv[1]
+sock_path = os.path.join(root, "02-bad.sock")
+sock = socket.socket(socket.AF_UNIX)
+sock.bind(sock_path)
+sock.close()
+
+for i in range(10000):
+    name = f"good-{i:04d}.txt"
+    with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+        f.write("this entry must be visited before the socket\n")
+    order = os.listdir(root)
+    if order.index(name) < order.index("02-bad.sock"):
+        print("Directory iteration order:", order)
+        print("Verified: a regular file is before the socket.")
+        break
+else:
+    raise SystemExit("Could not arrange a regular entry before the socket; retry in a new workspace.")
+PY
+
+if "$BIN" "$WORK/17-rollback/src" "$WORK/17-rollback/dest"; then
+  echo "UNEXPECTED SUCCESS"
+else
+  echo "COPY FAILED AS EXPECTED"
+fi
+
+test ! -e "$WORK/17-rollback/dest/src" && echo "NEW TREE ROLLBACK: PASS"
+test -S "$WORK/17-rollback/src/payload/02-bad.sock" && echo "SOURCE SOCKET PRESERVED: PASS"
+find "$WORK/17-rollback/src" -maxdepth 2 -printf '%y %P\n' | sort
 ```
 
-Mong đợi: không unlink source; FIFO vẫn tồn tại.
+Mong đợi: lệnh copy thất bại tại socket; destination `dest/src` không còn; socket và các file nguồn vẫn còn. Nếu không sắp được thứ tự entry trước socket, chạy lại trong workspace mới thay vì kết luận rollback fail.
 
-## 20. Dọn dữ liệu test
+## 18. Dọn dữ liệu kiểm thử
 
-Sau khi hoàn tất, xóa đúng thư mục workspace đã tạo ở bước 1:
+Xem lại workspace trước khi xóa:
+
+```bash
+printf 'Workspace to remove: %s\n' "$WORK"
+```
+
+Sau khi chắc chắn đây đúng là thư mục test được tạo ở bước B:
 
 ```bash
 rm -rf -- "$WORK"
 ```
 
-Lệnh này chỉ xóa thư mục tạm được gán trong biến `WORK`. Có thể kiểm tra đường dẫn trước khi xóa bằng:
+Không thay lệnh này bằng `rm -rf /tmp` hoặc xóa thư mục ngoài workspace. Chính sách dọn `/tmp` khi reboot phụ thuộc cấu hình distro; không coi việc tắt máy là bảo đảm mọi file tạm đã bị xóa.
 
-```bash
-printf '%s\n' "$WORK"
-```
+## 19. Bảng ghi nhận kết quả
 
-Không thay bằng `rm -rf /tmp` hoặc xóa toàn bộ `/tmp`. Nếu tắt máy mà chưa dọn thủ công, hệ thống thường sẽ xử lý dữ liệu `/tmp` theo chính sách riêng, nhưng không có bảo đảm chung cho mọi bản phân phối Linux.
-
-## 21. Tổng hợp kết quả kiểm thử
-
-Ghi lại từng mục theo bảng:
-
-| STT | Chức năng | PASS / FAIL / SKIP | Output / ghi chú |
+| STT | Nhóm kiểm thử | PASS / FAIL / SKIP | Ghi chú / output |
 |---:|---|---|---|
-| 1 | Copy file và đổi tên đích | | |
-| 2 | Copy thư mục đệ quy | | |
-| 3 | Multi-source | | |
-| 4 | Overwrite mặc định, `-f` | | |
-| 5 | `-i` | | |
-| 6 | `-n` | | |
-| 7 | `-u` | | |
-| 8 | `-v` | | |
-| 9 | Symbolic link | | |
-| 10 | FIFO | | |
-| 11 | Hard link | | |
-| 12 | Mode bits | | |
-| 13 | Xattrs | | |
-| 14 | ACL | | |
-| 15 | Ownership | | |
-| 16 | Device node | | |
-| 17 | UNIX socket bị từ chối | | |
-| 18 | Merge thư mục | | |
-| 19 | Timestamp | | |
-| 20 | Cùng inode | | |
+| 1 | File rỗng, text, binary, file lớn | | |
+| 2 | Đường dẫn đích và đổi tên | | |
+| 3 | Đệ quy mặc định, file ẩn, thư mục rỗng | | |
+| 4 | `-R`, `-r`, `--recursive` | | |
+| 5 | Nhiều source và destination không hợp lệ | | |
+| 6 | Merge và conflict trong thư mục con | | |
+| 7 | Default, `-f`, `-n`, `-i` | | |
+| 8 | `-u` source cũ/mới | | |
+| 9 | `-v`, long options, `--` | | |
+| 10 | Symlink và dangling symlink | | |
+| 11 | FIFO | | |
+| 12 | Hard-link topology | | |
+| 13 | Character/block device | | |
+| 14 | Mode, xattr, ACL, ownership, archive aliases | | |
+| 15 | UNIX socket bị từ chối | | |
+| 16 | Cùng file, cùng inode, copy vào cây con | | |
+| 17 | Rollback cây mới sau lỗi giữa chừng | | |
+| 18 | CTest 4/4 targets | | |
 
-Khi có lỗi, lưu đầy đủ command và output; không chỉ ghi “fail”. Có thể xem thông tin hệ thống bằng:
+Khi có lỗi, lưu command và output cụ thể. Ghi `SKIP` khi điều kiện môi trường không đáp ứng (ví dụ thiếu `setfacl`, filesystem không hỗ trợ xattr hoặc không có quyền `CAP_MKNOD`); không biến giới hạn môi trường thành kết luận lỗi của chức năng.
 
-```bash
-uname -a
-cat /etc/os-release
-gcc --version
-cmake --version
-findmnt -T "$WORK"
-```
-
-## 22. Giới hạn cần nêu khi demo
+## 20. Giới hạn cần nêu khi demo
 
 - Đây là implementation theo hướng POSIX/Linux, hỗ trợ một tập con GNU cp, không phải bản thay thế đầy đủ GNU coreutils cp.
-- Thư mục được copy đệ quy mặc định; `-R/-r` chỉ được chấp nhận như flag tương thích.
-- `-p` là alias cho archive mode `-a` trong dự án, rộng hơn ý nghĩa GNU cp thông thường.
-- Archive mode giữ ownership khi đủ quyền, mode, Linux xattrs/ACL và hard-link topology.
-- Device node phụ thuộc quyền và filesystem; UNIX socket bị từ chối.
+- Thư mục được copy đệ quy mặc định; `-R/-r/--recursive` được chấp nhận để tương thích cú pháp.
+- Trong dự án, `-p` là alias cho archive mode `-a`, không đồng nghĩa hoàn toàn với GNU cp `-p`.
+- Archive mode giữ ownership khi được phép, mode bits, Linux xattrs/ACL và hard-link topology.
+- FIFO và character/block device được tạo lại; device node phụ thuộc quyền và môi trường. UNIX-domain socket bị từ chối.
 - Sparse-file optimization, reflink, SELinux context policy và toàn bộ bộ tùy chọn GNU cp chưa được triển khai.
-- Merge vào thư mục đã tồn tại không transactional: nếu lỗi xảy ra giữa chừng, các entry đã copy trước đó có thể vẫn còn.
-- Backup/restore khi ghi đè chỉ best-effort cho lỗi I/O được phát hiện; không crash-safe hay power-failure atomic.
-
-## 23. Lưu ý khi trình diễn
-
-Nên demo từng tính năng bằng thư mục test riêng. Dùng:
-- `cmp`, `diff -r`: so nội dung.
-- `stat`: xem inode, mode, owner và timestamps.
-- `readlink` và `test -L`: xác nhận symbolic link.
-- `test -p`: xác nhận FIFO.
-- `getfacl` / Python `os.getxattr`: kiểm tra metadata Linux.
-
-Không kết luận tính năng bị lỗi chỉ vì máy không có công cụ ACL, filesystem không hỗ trợ xattrs, hoặc user không có quyền tạo device node. Ghi rõ PASS/FAIL/SKIP theo điều kiện thực tế của môi trường.
+- Merge vào thư mục đã tồn tại không transactional: nếu lỗi xảy ra giữa chừng, entry đã copy trước đó có thể vẫn còn.
+- Rollback best-effort chỉ áp dụng cho cây đích mới được tạo.
+- Backup/restore khi ghi đè chỉ best-effort cho lỗi I/O được phát hiện; không crash-safe hoặc atomic khi mất điện.
