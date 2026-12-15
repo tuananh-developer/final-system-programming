@@ -496,6 +496,11 @@ static int copy_special_interactive(
         errno = EISDIR;
         return -1;
     }
+    if (source_info.st_dev == destination_info.st_dev &&
+        source_info.st_ino == destination_info.st_ino) {
+        errno = EINVAL;
+        return -1;
+    }
 
     copy_conflict_action action = ask_conflict(src, dst, on_conflict, context);
     if (action == COPY_CONFLICT_SKIP) {
