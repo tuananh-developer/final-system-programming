@@ -2,7 +2,7 @@
 set -eu
 
 program=$1
-root=$(mktemp -d "\${TMPDIR:-/tmp}/fsp-cli.XXXXXX")
+root=$(mktemp -d "/tmp/fsp-cli.XXXXXX")
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 
 mkdir "$root/src" "$root/dest"
