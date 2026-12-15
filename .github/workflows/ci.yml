@@ -1,19 +1,31 @@
-name: C build and tests
+name: Build and test
 
 on:
   push:
-    branches: [main, "feature/**"]
+    branches:
+      - main
+      - feat/file-copy
+      - test/file-copy-regression
+      - feat/merge-existing-destination
+      - "feature/**"
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - feat/file-copy
+      - test/file-copy-regression
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-      - name: Build
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic -Werror"
+
+      - name: Build all targets
         run: cmake --build build --parallel
-      - name: Test
+
+      - name: Run CTest
         run: ctest --test-dir build --output-on-failure
