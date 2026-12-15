@@ -49,6 +49,11 @@ test -p "$root/dest/tree/events"
 test "$(stat -c %i "$root/dest/tree/a")" = "$(stat -c %i "$root/dest/tree/b")"
 test "$(stat -c %a "$root/src/tree/a")" = "$(stat -c %a "$root/dest/tree/a")"
 
+# Repeating one source operand must not remove its shared destination.
+mkdir "$root/dest/repeated"
+"$program" -a "$root/src/tree/a" "$root/src/tree/a" "$root/dest/repeated"
+cmp "$root/src/tree/a" "$root/dest/repeated/a"
+
 # A second recursive copy merges into the existing tree and replaces its FIFO.
 "$program" -a "$root/src/tree" "$root/dest"
 test -p "$root/dest/tree/events"
