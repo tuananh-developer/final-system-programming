@@ -40,4 +40,18 @@ ln -s missing-target "$root/src/dangling"
 test -L "$root/dest/dangling"
 test "$(readlink "$root/dest/dangling")" = "missing-target"
 
+# Archive mode copies Linux user xattrs.
+printf 'metadata payload\n' > "$root/src/metadata.txt"
+python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.fsp-test", b"archive-xattr")' "$root/src/metadata.txt"
+"$program" -a "$root/src/metadata.txt" "$root/dest/metadata.txt"
+python3 -c 'import os,sys; assert os.getxattr(sys.argv[1], "user.fsp-test") == b"archive-xattr"' "$root/dest/metadata.txt"
+
+# When POSIX ACL tools are installed, archive mode must retain the ACL xattr.
+if command -v setfacl >/dev/null 2>&1; then
+    printf 'acl payload\n' > "$root/src/acl.txt"
+    setfacl -m u:65534:r-- "$root/src/acl.txt"
+    "$program" -a "$root/src/acl.txt" "$root/dest/acl.txt"
+    getfacl -cp "$root/dest/acl.txt" | grep -F 'user:65534:r--' >/dev/null
+fi
+
 echo "CLI integration scenarios passed."
