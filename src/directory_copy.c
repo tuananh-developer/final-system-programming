@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
 
@@ -455,8 +456,32 @@ int copy_path(const char *src, const char *dst)
         return copy_symlink(src, dst);
     }
 
-    errno = ENOTSUP;
-    return -1;
+    if (S_ISFIFO(info.st_mode)) {
+        if (mkfifo(dst, info.st_mode & 07777) < 0) {
+            return -1;
+        }
+    } else if (S_ISCHR(info.st_mode) || S_ISBLK(info.st_mode)) {
+        if (mknod(dst, info.st_mode, info.st_rdev) < 0) {
+            return -1;
+        }
+    } else {
+        /* A live UNIX-domain socket is an endpoint, not a copyable node. */
+        errno = ENOTSUP;
+        return -1;
+    }
+
+    struct timespec special_times[2] = {
+        info.st_atim,
+        info.st_mtim
+    };
+    if (utimensat(AT_FDCWD, dst, special_times, AT_SYMLINK_NOFOLLOW) < 0) {
+        int saved_errno = errno;
+        (void)unlink(dst);
+        errno = saved_errno;
+        return -1;
+    }
+
+    return 0;
 }
 
 int copy_directory(const char *src, const char *dst)

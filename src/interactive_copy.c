@@ -465,6 +465,58 @@ static int copy_regular_file_interactive(
     return -1;
 }
 
+static int copy_special_interactive(
+    const char *src,
+    const char *dst,
+    copy_conflict_handler on_conflict,
+    void *context
+)
+{
+    struct stat source_info;
+    struct stat destination_info;
+
+    if (lstat(src, &source_info) < 0) {
+        return -1;
+    }
+    if (!S_ISFIFO(source_info.st_mode) &&
+        !S_ISCHR(source_info.st_mode) &&
+        !S_ISBLK(source_info.st_mode)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+
+    if (lstat(dst, &destination_info) < 0) {
+        if (errno == ENOENT) {
+            return copy_path(src, dst);
+        }
+        return -1;
+    }
+
+    if (S_ISDIR(destination_info.st_mode)) {
+        errno = EISDIR;
+        return -1;
+    }
+    if (source_info.st_dev == destination_info.st_dev &&
+        source_info.st_ino == destination_info.st_ino) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    copy_conflict_action action = ask_conflict(src, dst, on_conflict, context);
+    if (action == COPY_CONFLICT_SKIP) {
+        return 0;
+    }
+    if (action != COPY_CONFLICT_OVERWRITE) {
+        errno = ECANCELED;
+        return -1;
+    }
+
+    if (unlink(dst) < 0) {
+        return -1;
+    }
+    return copy_path(src, dst);
+}
+
 static int merge_existing_directory(
     const char *src,
     const char *dst,
@@ -535,7 +587,10 @@ static int merge_existing_directory(
             saved_errno = errno;
         } else if (!S_ISREG(child_source_info.st_mode) &&
                    !S_ISDIR(child_source_info.st_mode) &&
-                   !S_ISLNK(child_source_info.st_mode)) {
+                   !S_ISLNK(child_source_info.st_mode) &&
+                   !S_ISFIFO(child_source_info.st_mode) &&
+                   !S_ISCHR(child_source_info.st_mode) &&
+                   !S_ISBLK(child_source_info.st_mode)) {
             saved_errno = ENOTSUP;
         } else if (lstat(destination_child, &child_destination_info) < 0) {
             if (errno != ENOENT) {
@@ -548,7 +603,7 @@ static int merge_existing_directory(
                 if (copy_symlink(source_child, destination_child) < 0) {
                     saved_errno = errno;
                 }
-            } else if (copy_file(source_child, destination_child) < 0) {
+            } else if (copy_path(source_child, destination_child) < 0) {
                 saved_errno = errno;
             }
         } else if (S_ISDIR(child_source_info.st_mode) &&
@@ -584,6 +639,17 @@ static int merge_existing_directory(
             }
         } else if (S_ISDIR(child_source_info.st_mode)) {
             saved_errno = ENOTDIR;
+        } else if (S_ISFIFO(child_source_info.st_mode) ||
+                   S_ISCHR(child_source_info.st_mode) ||
+                   S_ISBLK(child_source_info.st_mode)) {
+            if (copy_special_interactive(
+                    source_child,
+                    destination_child,
+                    on_conflict,
+                    context
+                ) < 0) {
+                saved_errno = errno;
+            }
         } else {
             saved_errno = EISDIR;
         }
@@ -633,6 +699,9 @@ static const char *path_basename(const char *path)
 
     if (start == length) {
         return NULL;
+    }
+    if (start == 0) {
+        return path;
     }
 
     return path + start;
@@ -806,6 +875,34 @@ int copy_path_interactive(
         free(target_directory);
         errno = saved_errno;
         return result;
+    }
+
+    if (S_ISFIFO(source_info.st_mode) ||
+        S_ISCHR(source_info.st_mode) ||
+        S_ISBLK(source_info.st_mode)) {
+        struct stat destination_info;
+        int destination_status = lstat(dst, &destination_info);
+        if (destination_status == 0 && S_ISDIR(destination_info.st_mode)) {
+            const char *base_name = path_basename(src);
+            if (base_name == NULL || base_name[0] == '\0') {
+                errno = EINVAL;
+                return -1;
+            }
+            char *destination_special = join_path(dst, base_name);
+            if (destination_special == NULL) {
+                return -1;
+            }
+            int result = copy_special_interactive(
+                src, destination_special, on_conflict, context);
+            int saved_errno = errno;
+            free(destination_special);
+            errno = saved_errno;
+            return result;
+        }
+        if (destination_status < 0 && errno != ENOENT) {
+            return -1;
+        }
+        return copy_special_interactive(src, dst, on_conflict, context);
     }
 
     errno = ENOTSUP;

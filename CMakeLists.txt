@@ -14,6 +14,7 @@ add_executable(final_system_programming
     src/file_copy.c
     src/directory_copy.c
     src/interactive_copy.c
+    src/metadata.c
 )
 
 target_include_directories(final_system_programming
@@ -127,6 +128,13 @@ if(BUILD_TESTING)
 
     add_test(NAME directory_rollback COMMAND test_directory_rollback)
     set_tests_properties(directory_rollback PROPERTIES TIMEOUT 10)
+
+    add_test(
+        NAME cli_integration
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh
+                $<TARGET_FILE:final_system_programming>
+    )
+    set_tests_properties(cli_integration PROPERTIES TIMEOUT 20)
 endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
